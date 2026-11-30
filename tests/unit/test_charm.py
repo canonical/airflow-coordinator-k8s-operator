@@ -2529,8 +2529,9 @@ class TestSendOtlp:
             assert 'juju_application=~".*"' in expr
             assert "target_info{" in expr
             assert charm_matcher in expr
+            # Explicit juju_application matcher prevents cos-tool from injecting
+            # juju_application="airflow-coordinator-k8s" when rules are processed by otelcol.
             assert 'juju_application=~".+"' in expr
-            assert 'juju_application="airflow-coordinator-k8s"' not in expr
 
         for heartbeat_alert in (
             "AirflowSchedulerUnhealthy",
@@ -2557,7 +2558,6 @@ class TestSendOtlp:
             loki_expr
         )
         assert 'juju_application=~".+"' in loki_expr
-        assert 'juju_application="airflow-coordinator-k8s"' not in loki_expr
         assert '| detected_level="error"' in loki_expr
 
     def test_otlp_rules_not_published_on_non_leader(

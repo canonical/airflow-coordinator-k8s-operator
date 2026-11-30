@@ -929,6 +929,7 @@ def test_send_otlp_integration(juju: jubilant.Juju):
         coordinator_app_data = coordinator_unit_info["airflow-coordinator-k8s/0"]["relation-info"][
             0
         ]["application-data"]
+        assert "event" not in coordinator_app_data
         endpoints = json.loads(coordinator_app_data["endpoints"])
         http_endpoints = [ep["endpoint"] for ep in endpoints if ep.get("protocol") == "http"]
         assert len(http_endpoints) == 1
