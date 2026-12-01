@@ -2493,9 +2493,9 @@ class TestSendOtlp:
                 'juju_charm="airflow-scheduler-k8s"',
                 "1m",
             ),
-            "AirflowTaskFailures": (
-                "airflow_ti_failures",
-                'juju_charm=~"airflow-(scheduler|dag-processor|triggerer|api-server)-k8s"',
+            "ApacheAirflowDAGFailures": (
+                "count_over_time(airflow_dagrun_duration_failed",
+                'juju_charm="airflow-scheduler-k8s"',
                 "1m",
             ),
             "AirflowSchedulerUnhealthy": (
@@ -2518,7 +2518,10 @@ class TestSendOtlp:
             assert alert_name in promql_rules_by_name
             rule = promql_rules_by_name[alert_name]
             assert rule["for"] == duration
-            assert rule["labels"]["severity"] == "critical"
+            expected_severity = (
+                "warning" if alert_name == "ApacheAirflowDAGFailures" else "critical"
+            )
+            assert rule["labels"]["severity"] == expected_severity
             assert rule["labels"]["juju_model"] == state_out.model.name
             assert rule["labels"]["juju_model_uuid"] == state_out.model.uuid
             assert rule["labels"]["juju_application"] == "airflow-coordinator-k8s"
@@ -2630,7 +2633,7 @@ class TestGrafanaDashboards:
         assert [panel["title"] for panel in data_panels] == [
             "Component heartbeats",
             "DAG file parsing errors",
-            "Task failures",
+            "DAG failures",
             "DAG schedule delay",
             "Scheduler tasks",
             "Executor tasks",
@@ -2646,6 +2649,11 @@ class TestGrafanaDashboards:
             for target in panel["targets"]:
                 assert target["datasource"]["uid"] == expected_ds_uid
                 assert target.get("expr"), f"Panel {panel['title']} has an empty target expr"
+
+        dag_failures_panel = next(p for p in data_panels if p["title"] == "DAG failures")
+        dag_failures_expr = dag_failures_panel["targets"][0]["expr"]
+        assert "count_over_time(airflow_dagrun_duration_failed" in dag_failures_expr
+        assert 'juju_charm="airflow-scheduler-k8s"' in dag_failures_expr
 
         templating_vars = {var["name"]: var for var in decompressed["templating"]["list"]}
         assert set(templating_vars) == {

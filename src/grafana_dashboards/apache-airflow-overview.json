@@ -229,7 +229,7 @@
         "type": "prometheus",
         "uid": "${prometheusds}"
       },
-      "description": "The overall task instances failures for an Apache Airflow system.",
+      "description": "Recent failed DAG runs in an Apache Airflow system.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -310,7 +310,7 @@
             "type": "prometheus",
             "uid": "${prometheusds}"
           },
-          "expr": "sum by (job, juju_model, juju_model_uuid, juju_application) (increase(airflow_ti_failures{job=~\"$job\", juju_model=~\".*\", juju_model_uuid=~\".*\", juju_application=~\".*\", juju_unit=~\".*\"}[5m]) * on (job, instance) group_left (juju_model, juju_model_uuid, juju_application, juju_unit) target_info{juju_charm=~\"airflow-(scheduler|dag-processor|triggerer|api-server)-k8s\", juju_model=~\"$juju_model\", juju_model_uuid=~\"$juju_model_uuid\", juju_application=~\"$juju_application\", juju_unit=~\"$juju_unit\"})",
+          "expr": "sum by (job, juju_model, juju_model_uuid, juju_application) (count_over_time(airflow_dagrun_duration_failed{job=~\"$job\", juju_model=~\".*\", juju_model_uuid=~\".*\", juju_application=~\".*\", juju_unit=~\".*\"}[5m]) * on (job, instance) group_left (juju_model, juju_model_uuid, juju_application, juju_unit) target_info{juju_charm=\"airflow-scheduler-k8s\", juju_model=~\"$juju_model\", juju_model_uuid=~\"$juju_model_uuid\", juju_application=~\"$juju_application\", juju_unit=~\"$juju_unit\"})",
           "format": "time_series",
           "interval": "1m",
           "intervalFactor": 2,
@@ -318,7 +318,7 @@
           "refId": "A"
         }
       ],
-      "title": "Task failures",
+      "title": "DAG failures",
       "type": "timeseries"
     },
     {
