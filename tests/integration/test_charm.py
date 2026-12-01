@@ -888,7 +888,7 @@ def test_send_otlp_integration(juju: jubilant.Juju):
         expected_promql_alerts = {
             "ApacheAirflowStarvingPoolTasks",
             "ApacheAirflowDAGScheduleDelayCritical",
-            "AirflowTaskFailures",
+            "ApacheAirflowDAGFailures",
             "AirflowSchedulerUnhealthy",
             "AirflowDAGProcessorUnhealthy",
             "AirflowTriggererUnhealthy",

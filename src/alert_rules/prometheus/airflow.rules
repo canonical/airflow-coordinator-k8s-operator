@@ -28,17 +28,17 @@ groups:
           summary: "Apache Airflow DAG schedule delay is critical for DAG {{ $labels.dag_id }}."
           description: "DAG {{ $labels.dag_id }} in model {{ $labels.juju_model }} has a schedule delay of {{ $value }}ms (> 60000ms)."
 
-      - alert: AirflowTaskFailures
+      - alert: ApacheAirflowDAGFailures
         expr: >-
-          (increase(airflow_ti_failures{juju_model=~".*", juju_model_uuid=~".*", juju_application=~".*"}[5m])
+          (count_over_time(airflow_dagrun_duration_failed{juju_model=~".*", juju_model_uuid=~".*", juju_application=~".*"}[5m])
           * on (job, instance) group_left (juju_model, juju_model_uuid, juju_application, juju_unit)
-          target_info{juju_charm=~"airflow-(scheduler|dag-processor|triggerer|api-server)-k8s", juju_application=~".+"}) > 0
+          target_info{juju_charm="airflow-scheduler-k8s", juju_application=~".+"}) > 0
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "Apache Airflow task instance failures detected in {{ $labels.job }} ({{ $labels.juju_unit }})."
-          description: "Task failures increased over the last 5 minutes for unit {{ $labels.juju_unit }} ({{ $labels.job }}) in model {{ $labels.juju_model }}."
+          summary: "Apache Airflow DAG failure detected."
+          description: "DAG {{ $labels.dag_id }} in model {{ $labels.juju_model }} has failed recently."
 
       - alert: AirflowSchedulerUnhealthy
         expr: >-
