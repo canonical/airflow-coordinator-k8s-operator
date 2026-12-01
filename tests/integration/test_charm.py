@@ -896,7 +896,10 @@ def test_send_otlp_integration(juju: jubilant.Juju):
         assert expected_promql_alerts.issubset(promql_rules_by_name)
         for alert_name in expected_promql_alerts:
             rule = promql_rules_by_name[alert_name]
-            assert rule["labels"]["severity"] == "critical"
+            expected_severity = (
+                "warning" if alert_name == "ApacheAirflowDAGFailures" else "critical"
+            )
+            assert rule["labels"]["severity"] == expected_severity
             assert rule["labels"]["juju_model"] == juju.model
             assert rule["labels"]["juju_application"] == "airflow-coordinator-k8s"
             assert "target_info{" in rule["expr"]

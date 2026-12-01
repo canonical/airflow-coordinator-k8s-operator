@@ -2518,7 +2518,10 @@ class TestSendOtlp:
             assert alert_name in promql_rules_by_name
             rule = promql_rules_by_name[alert_name]
             assert rule["for"] == duration
-            assert rule["labels"]["severity"] == "critical"
+            expected_severity = (
+                "warning" if alert_name == "ApacheAirflowDAGFailures" else "critical"
+            )
+            assert rule["labels"]["severity"] == expected_severity
             assert rule["labels"]["juju_model"] == state_out.model.name
             assert rule["labels"]["juju_model_uuid"] == state_out.model.uuid
             assert rule["labels"]["juju_application"] == "airflow-coordinator-k8s"
