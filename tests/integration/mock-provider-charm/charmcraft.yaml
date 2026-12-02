@@ -5,7 +5,7 @@ name: mock-provider-charm
 title: Mock Airflow Provider Configurator charm
 summary: A mock provider configurator to help test the Airflow Coordinator charm.
 description: |
-  A mock airflow-provider-configurator charm used to drive the requirer side of
+  A mock airflow-provider-configurator-k8s charm used to drive the requirer side of
   the airflow_provider_configuration relation under test.
 
   Unlike the real configurator, this charm performs no validation of its own: it
