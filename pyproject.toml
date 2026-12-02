@@ -23,7 +23,7 @@ dependencies = [
     # published to PyPI. Direct-URL (PEP 508) reference so plain pip resolves
     # it too, not just uv/charmcraft.
     # TODO: swap for a PyPI version range before GA (#88).
-    "airflow-provider-configurator-charmlib @ git+https://github.com/canonical/airflow-provider-configurator.git@track/1.0#subdirectory=lib",
+    "airflow-provider-configurator-charmlib @ git+https://github.com/canonical/airflow-provider-configurator-k8s-operator.git@track/1.0#subdirectory=lib",
 ]
 
 [dependency-groups]

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -42,7 +42,7 @@ unit = [
 
 [package.metadata]
 requires-dist = [
-    { name = "airflow-provider-configurator-charmlib", git = "https://github.com/canonical/airflow-provider-configurator.git?subdirectory=lib&rev=track%2F1.0" },
+    { name = "airflow-provider-configurator-charmlib", git = "https://github.com/canonical/airflow-provider-configurator-k8s-operator.git?subdirectory=lib&rev=track%2F1.0" },
     { name = "charmlibs-interfaces-otlp", specifier = ">=0.5.0,<1.0.0" },
     { name = "cosl", specifier = ">=1.0.0,<2.0.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
@@ -76,7 +76,7 @@ unit = [
 [[package]]
 name = "airflow-provider-configurator-charmlib"
 version = "0.1.0"
-source = { git = "https://github.com/canonical/airflow-provider-configurator.git?subdirectory=lib&rev=track%2F1.0#32c2681d88c6ab84f4ed55e81461ebde968e0827" }
+source = { git = "https://github.com/canonical/airflow-provider-configurator-k8s-operator.git?subdirectory=lib&rev=track%2F1.0#7f6a5b76153b3b6c836c94c3fb77cd8148884d0b" }
 dependencies = [
     { name = "ops" },
 ]
