@@ -1,11 +1,12 @@
-name: Vulnerability Discovery and Identification using reposcan
+name: Vulnerability Discovery and Identification
 
 on:
-  workflow_dispatch:
+  pull_request:
   push:
     branches:
       - "track/*"
-  pull_request:
+  schedule:
+    - cron: '0 0 * * 0' # set weekly schedule
 
 permissions:
   contents: read
@@ -13,7 +14,7 @@ permissions:
   pull-requests: write # post the results summary as a PR comment
 
 concurrency:
-  group: reposcan-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,12 +26,14 @@ jobs:
           fetch-depth: 0 # full history so the secrets scan (history mode) has commits
           persist-credentials: false
 
-      - uses: canonical/reposcan@main
+      - uses: canonical/reposcan@55f9f01048e884f47dc34b658d2bf7de76fb03e7 # main branch
         with:
           secrets: true
           sast: true
-          iac: false
-          workflow: false
+          iac: true
+          workflow: true
           sca: true
-          fail-on: none
-          pr-comment: true
+          sbom: false # Do not generate SBOMs here
+          code-scanning: true
+          fail-on: none # fail at nothing, just report issues
+          pr-comment: true # Post the results summary as a pull-request comment to make it evident
