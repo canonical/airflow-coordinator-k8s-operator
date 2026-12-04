@@ -5,6 +5,7 @@
 
 import ast
 import configparser
+import contextlib
 import dataclasses
 import unittest.mock
 from urllib.parse import urlsplit
@@ -281,6 +282,11 @@ class TestOAuth:
         )
         providers = ast.literal_eval(providers_node)
         assert len(providers) == 1
+        assert providers[0]["remote_app"]["api_base_url"] == OAUTH_PROVIDER_INFO["issuer_url"]
+        assert (
+            providers[0]["remote_app"]["userinfo_endpoint"]
+            == OAUTH_PROVIDER_INFO["userinfo_endpoint"]
+        )
         assert urlsplit(client_config.redirect_uri).path == (
             f"/auth/oauth-authorized/{providers[0]['name']}"
         )
@@ -330,22 +336,43 @@ class TestOAuth:
         assert mock_update.called
         assert mock_update.call_args.args[0].redirect_uri == expected_redirect_uri
 
-    def test_oauth_provider_info_unavailable_does_not_block(
+    @pytest.mark.parametrize("missing_userinfo", [False, True])
+    def test_oauth_invalid_provider_info_blocks(
         self,
         context,
         state_with_oauth,
+        oauth_relation,
+        missing_userinfo,
     ):
-        """If get_provider_info raises the charm must remain Active and must
-        not include auth_manager or webserver config data in its output.
-        """
-        with unittest.mock.patch.object(
-            oauth.OAuthRequirer,
-            "get_provider_info",
-            side_effect=Exception("Invalid oauth provider config in relation"),
-        ):
+        """Invalid provider data blocks without publishing an auth manager."""
+        if missing_userinfo:
+            data = dict(oauth_relation.remote_app_data)
+            del data["userinfo_endpoint"]
+            relation = dataclasses.replace(oauth_relation, remote_app_data=data)
+            state_with_oauth = dataclasses.replace(
+                state_with_oauth,
+                relations=[
+                    relation if r.id == relation.id else r for r in state_with_oauth.relations
+                ],
+            )
+        mock_provider = (
+            contextlib.nullcontext()
+            if missing_userinfo
+            else unittest.mock.patch.object(
+                oauth.OAuthRequirer,
+                "get_provider_info",
+                side_effect=Exception("Invalid oauth provider config in relation"),
+            )
+        )
+        with mock_provider:
             state_out = context.run(context.on.start(), state_with_oauth)
 
-        assert state_out.unit_status == ops.BlockedStatus(constants.INVALID_OAUTH_RELATION_MESSAGE)
+        expected = (
+            "Missing OAuth provider fields: userinfo_endpoint"
+            if missing_userinfo
+            else constants.INVALID_OAUTH_RELATION_MESSAGE
+        )
+        assert state_out.unit_status == ops.BlockedStatus(expected)
 
         for relation in state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME):
             config_template = relation.local_app_data.get("config-template", "")
@@ -401,21 +428,32 @@ class TestOAuth:
             config_template = relation.local_app_data.get("config-template", "")
             assert "auth_manager" not in config_template
 
+    @pytest.mark.parametrize("empty_field", [None, "userinfo_endpoint", "issuer_url"])
     def test_oauth_config_changed_event_triggers_reconcile(
         self,
         context,
         state_with_oauth,
         mock_get_provider_info,
+        empty_field,
     ):
         """config_changed (also bound to _reconcile) with an active oauth
         relation leaves the charm in ActiveStatus and includes webserver
         config data in the set_airflow_config call.
         """
+        if empty_field:
+            setattr(mock_get_provider_info.return_value, empty_field, "")
         with unittest.mock.patch.object(
             airflow_coordinator.AirflowCoordinatorProvides,
             "set_airflow_config",
         ) as mock_set:
             state_out = context.run(context.on.config_changed(), state_with_oauth)
+
+        if empty_field:
+            assert state_out.unit_status == ops.BlockedStatus(
+                f"Missing OAuth provider fields: {empty_field}"
+            )
+            mock_set.assert_not_called()
+            return
 
         assert state_out.unit_status == ops.ActiveStatus()
 
