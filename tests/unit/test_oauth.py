@@ -7,6 +7,8 @@ import ast
 import configparser
 import contextlib
 import dataclasses
+import sys
+import types
 import unittest.mock
 from urllib.parse import urlsplit
 
@@ -80,6 +82,86 @@ def mock_get_provider_info(oauth_relation):
         ),
     ) as mock:
         yield mock
+
+
+@pytest.fixture
+def oauth_security_manager(context, state_with_oauth, mock_get_provider_info):
+    """Execute the generated config with a lightweight FAB security manager."""
+    state_out = context.run(context.on.start(), state_with_oauth)
+    relation = next(iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)))
+    template = relation.local_app_data["webserver-config-template"]
+
+    class BaseSecurityManager:
+        def get_oauth_user_info(self, provider, response):
+            return {"provider": provider, "response": response}
+
+    modules = {
+        "flask_appbuilder.security.manager": types.SimpleNamespace(AUTH_OAUTH=1),
+        "airflow.providers.fab.auth_manager.security_manager.override": types.SimpleNamespace(
+            FabAirflowSecurityManagerOverride=BaseSecurityManager
+        ),
+    }
+    namespace = {}
+    with unittest.mock.patch.dict(sys.modules, modules):
+        exec(compile(template, "webserver_config.py", "exec"), namespace)
+    manager = namespace["SECURITY_MANAGER_CLASS"]()
+    manager.oauth_remotes = {"hydra": unittest.mock.Mock()}
+    return manager
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        (
+            {
+                "email": "user@example.com",
+                "sub": "id",
+                "given_name": "A",
+                "family_name": "B",
+                "groups": ["team"],
+            },
+            {
+                "username": "user@example.com",
+                "email": "user@example.com",
+                "first_name": "A",
+                "last_name": "B",
+                "role_keys": ["team"],
+            },
+        ),
+        (
+            {"sub": "id"},
+            {"username": "id", "email": "", "first_name": "", "last_name": "", "role_keys": []},
+        ),
+        (
+            {"email": "", "sub": "id", "groups": None},
+            {"username": "id", "email": "", "first_name": "", "last_name": "", "role_keys": []},
+        ),
+    ],
+)
+def test_hydra_userinfo_mapping(oauth_security_manager, claims, expected):
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.return_value = claims
+    assert oauth_security_manager.get_oauth_user_info("hydra", {}) == expected
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.assert_called_once_with()
+
+
+@pytest.mark.parametrize("claims", [{}, {"email": "", "sub": ""}])
+def test_hydra_userinfo_requires_identity_and_propagates_errors(oauth_security_manager, claims):
+    remote = oauth_security_manager.oauth_remotes["hydra"]
+    remote.userinfo.return_value = claims
+    with pytest.raises(ValueError, match="email.*sub"):
+        oauth_security_manager.get_oauth_user_info("hydra", {})
+    remote.userinfo.side_effect = RuntimeError("userinfo request failed")
+    with pytest.raises(RuntimeError, match="userinfo request failed"):
+        oauth_security_manager.get_oauth_user_info("hydra", {})
+
+
+def test_other_oauth_provider_delegates_to_fab(oauth_security_manager):
+    response = {"token": "test"}
+    assert oauth_security_manager.get_oauth_user_info("other", resp=response) == {
+        "provider": "other",
+        "response": response,
+    }
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.assert_not_called()
 
 
 class TestOAuth:
