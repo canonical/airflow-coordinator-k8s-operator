@@ -27,6 +27,7 @@ OAUTH_PROVIDERS = [
             "access_token_url": {{ token_endpoint | tojson }},
             "authorize_url": {{ authorization_endpoint | tojson }},
             "jwks_uri": {{ jwks_endpoint | tojson }},
+            "userinfo_endpoint": {{ userinfo_endpoint | tojson }},
         },
     }
 ]
