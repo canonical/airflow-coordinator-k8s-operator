@@ -584,6 +584,7 @@ class TestAirflowCoordinatorCoreRequires:
             level=log_level, message=f"§Requirer reacting to event: {event}"
         )
 
+    @pytest.mark.parametrize("relation_key", ["webserver-config-template", "tls-ca-chains"])
     @pytest.mark.parametrize(
         ("before", "after", "expected_updates"),
         [
@@ -593,23 +594,26 @@ class TestAirflowCoordinatorCoreRequires:
             pytest.param("old template", "old template", 0, id="unchanged"),
         ],
     )
-    def test_webserver_template_only_change_notifies_core(
+    def test_isolated_config_change_notifies_core(
         self,
         application_context,
         application_state,
         application_airflow_coordinator_relation,
+        relation_key,
         before,
         after,
         expected_updates,
     ):
-        """An isolated template change triggers the callback once, but unchanged data does not."""
-        template_key = "webserver-config-template"
+        """An isolated config change triggers the callback once, but unchanged data does not."""
+        if relation_key == "tls-ca-chains":
+            before = json.dumps({"/file1": before}) if before is not None else None
+            after = json.dumps({"/file1": after}) if after is not None else None
         relation_data = dict(application_airflow_coordinator_relation.remote_app_data)
-        relation_data.pop(template_key)
+        relation_data.pop(relation_key)
         initial_relation = dataclasses.replace(
             application_airflow_coordinator_relation,
             remote_app_data=(
-                relation_data if before is None else {**relation_data, template_key: before}
+                relation_data if before is None else {**relation_data, relation_key: before}
             ),
         )
         initial_state = dataclasses.replace(application_state, relations=[initial_relation])
@@ -620,7 +624,7 @@ class TestAirflowCoordinatorCoreRequires:
         updated_relation = dataclasses.replace(
             state_out.get_relation(initial_relation.id),
             remote_app_data=(
-                relation_data if after is None else {**relation_data, template_key: after}
+                relation_data if after is None else {**relation_data, relation_key: after}
             ),
         )
         updated_state = dataclasses.replace(state_out, relations=[updated_relation])
