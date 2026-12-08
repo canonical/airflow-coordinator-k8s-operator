@@ -121,7 +121,7 @@ def oauth_security_manager(context, state_with_oauth, mock_get_provider_info):
                 "groups": ["team"],
             },
             {
-                "username": "user@example.com",
+                "username": "id",
                 "email": "user@example.com",
                 "first_name": "A",
                 "last_name": "B",
@@ -144,11 +144,24 @@ def test_hydra_userinfo_mapping(oauth_security_manager, claims, expected):
     oauth_security_manager.oauth_remotes["hydra"].userinfo.assert_called_once_with()
 
 
-@pytest.mark.parametrize("claims", [{}, {"email": "", "sub": ""}])
+def test_hydra_userinfo_username_remains_stable_when_email_changes(oauth_security_manager):
+    remote = oauth_security_manager.oauth_remotes["hydra"]
+    remote.userinfo.return_value = {"sub": "id", "email": "first@example.com"}
+    first = oauth_security_manager.get_oauth_user_info("hydra", {})
+    remote.userinfo.return_value = {"sub": "id", "email": "second@example.com"}
+    second = oauth_security_manager.get_oauth_user_info("hydra", {})
+
+    assert first["username"] == second["username"] == "id"
+    assert (first["email"], second["email"]) == ("first@example.com", "second@example.com")
+
+
+@pytest.mark.parametrize(
+    "claims", [{}, {"email": "user@example.com"}, {"sub": ""}, {"sub": None}, {"sub": 123}]
+)
 def test_hydra_userinfo_requires_identity_and_propagates_errors(oauth_security_manager, claims):
     remote = oauth_security_manager.oauth_remotes["hydra"]
     remote.userinfo.return_value = claims
-    with pytest.raises(ValueError, match="email.*sub"):
+    with pytest.raises(ValueError, match="sub"):
         oauth_security_manager.get_oauth_user_info("hydra", {})
     remote.userinfo.side_effect = RuntimeError("userinfo request failed")
     with pytest.raises(RuntimeError, match="userinfo request failed"):
