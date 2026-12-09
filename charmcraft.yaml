@@ -188,6 +188,13 @@ config:
       default: ""
       description: |
         Comma delimited list of groups in the external identity provider that maps to the Airflow public role
+    idp_default_role:
+      type: string
+      default: Public
+      description: |
+        Airflow role assigned to OAuth users when self-registration is enabled.
+        Allowed values are Admin, Op, User, Viewer, and Public. The role also applies
+        to existing OAuth users at login when roles are synchronized.
     enable_user_registration:
       type: boolean
       default: false

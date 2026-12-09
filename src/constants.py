@@ -124,6 +124,7 @@ IDP_GROUPS_FOR_OP_CONFIG = "idp_groups_for_op"
 IDP_GROUPS_FOR_USER_CONFIG = "idp_groups_for_user"
 IDP_GROUPS_FOR_VIEWER_CONFIG = "idp_groups_for_viewer"
 IDP_GROUPS_FOR_PUBLIC_CONFIG = "idp_groups_for_public"
+IDP_DEFAULT_ROLE_CONFIG = "idp_default_role"
 
 IDP_GROUPS_CONFIGS = [
     IDP_GROUPS_FOR_ADMIN_CONFIG,

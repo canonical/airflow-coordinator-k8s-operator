@@ -23,6 +23,7 @@ _ROLE_DISPLAY_NAMES: dict[str, str] = {
     "viewer": "Viewer",
     "public": "Public",
 }
+VALID_IDP_DEFAULT_ROLES = frozenset(_ROLE_DISPLAY_NAMES.values())
 
 
 class WebserverConfigError(Exception):
@@ -137,6 +138,7 @@ class WebserverConfigGenerator:
                 userinfo_endpoint=provider_info.userinfo_endpoint,
                 groups_claim=provider_info.groups or "groups",
                 auth_roles_mapping=auth_roles_mapping,
+                idp_default_role=self._charm.config[constants.IDP_DEFAULT_ROLE_CONFIG],
                 enable_user_registration=self._charm.config[
                     constants.ENABLE_USER_REGISTRATION_CONFIG
                 ],

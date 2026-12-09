@@ -31,7 +31,7 @@ AUTH_ROLES_SYNC_AT_LOGIN = True
 
 # Enable user registration in addition to authentication with OAuth
 AUTH_USER_REGISTRATION = {{ enable_user_registration }}
-AUTH_USER_REGISTRATION_ROLE = "Public"
+AUTH_USER_REGISTRATION_ROLE = {{ idp_default_role | tojson }}
 
 # Mapping of groups in external IdP to predefined Airflow roles
 AUTH_ROLES_MAPPING = {{ auth_roles_mapping | tojson }}
