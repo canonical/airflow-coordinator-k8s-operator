@@ -18,7 +18,7 @@ class HydraSecurityManager(FabAirflowSecurityManagerOverride):
             "email": data.get("email") or "",
             "first_name": data.get("given_name") or "",
             "last_name": data.get("family_name") or "",
-{# Escape braces because core charms render this template a second time. #}
+{#- Escape braces because core charms render this template a second time. #}
             "role_keys": data.get({{ groups_claim | tojson | replace("{", "\\u007b") | replace("}", "\\u007d") }}) or [],
         }
 

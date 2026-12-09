@@ -236,9 +236,10 @@ def test_hydra_userinfo_uses_provider_group_claim(
     core_relation = next(
         iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
     )
-    manager = _security_manager_from_template(
-        core_relation.local_app_data["webserver-config-template"]
-    )
+    template = core_relation.local_app_data["webserver-config-template"]
+    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
+    assert '"last_name": data.get("family_name") or "",\n            "role_keys":' in rendered
+    manager = _security_manager_from_template(template)
     claims = {"sub": "id", "groups": ["wrong"], claim_name: ["group1"]}
     manager.oauth_remotes["hydra"].userinfo.return_value = claims
     assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
