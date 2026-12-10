@@ -1136,3 +1136,168 @@ def test_grafana_dashboards_integration(juju: jubilant.Juju):
     finally:
         logger.info("Removing opentelemetry-collector-k8s")
         juju.remove_application("otelcol", force=True)
+
+
+def _query_loki_streams(
+    juju: jubilant.Juju,
+    logql: str,
+    start_ns: int,
+    loki_unit: str = "loki/0",
+) -> list[dict]:
+    """Query Loki's query_range API from inside the Loki unit."""
+    encoded_query = urllib.parse.quote(logql, safe="")
+    url = f"http://localhost:3100/loki/api/v1/query_range?query={encoded_query}&start={start_ns}&limit=500"
+    raw = juju.ssh(loki_unit, f"curl -s '{url}'")
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", f"Unexpected Loki response: {raw}"
+    return payload.get("data", {}).get("result", [])
+
+
+def test_logging_integration(juju: jubilant.Juju):
+    """Verify coordinator charm logs & OWASP JSON events reach Loki and stop on removal."""
+    import time
+
+    juju.deploy("loki-k8s", app="loki", channel="2/stable", trust=True)
+    juju.deploy("opentelemetry-collector-k8s", app="otelcol", channel="0.130/stable", trust=True)
+
+    try:
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(status, "otelcol", "loki")
+                and jubilant.all_agents_idle(status, "otelcol", "loki")
+            ),
+        )
+        juju.integrate("otelcol:send-loki-logs", "loki:logging")
+        juju.integrate("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(status, "airflow-coordinator-k8s", "otelcol", "loki")
+                and jubilant.all_agents_idle(status, "airflow-coordinator-k8s", "otelcol", "loki")
+                and "logging" in status.apps["airflow-coordinator-k8s"].relations
+            ),
+            error=jubilant.any_error,
+        )
+
+        # Wait until Loki's ingester ring is ready to accept pushes.
+        for _ in range(24):
+            if "ready" in juju.ssh("loki/0", "curl -s http://localhost:3100/ready").lower():
+                break
+            time.sleep(5)
+        else:
+            raise AssertionError("Loki did not become ready to ingest logs")
+
+        # Verify loki-endpoints is propagated to the airflow-coordinator relation databag.
+        loki_endpoints: list[str] = []
+        for _ in range(12):
+            core_info = json.loads(
+                juju.cli(
+                    "show-unit",
+                    "airflow-api-server-mock/0",
+                    "--endpoint",
+                    "airflow-coordinator",
+                    "--format",
+                    "json",
+                )
+            )
+            rel_info = core_info["airflow-api-server-mock/0"]["relation-info"][0]
+            loki_endpoints = json.loads(rel_info["application-data"].get("loki-endpoints", "[]"))
+            if loki_endpoints:
+                break
+            time.sleep(5)
+        assert len(loki_endpoints) == 1
+
+        # Trigger a security-audited config change so an OWASP JSON event is emitted.
+        start_ns = time.time_ns()
+        juju.config("airflow-coordinator-k8s", {"enable_user_registration": "true"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
+            error=jubilant.any_error,
+        )
+
+        # Poll Loki for charm logs and intact OWASP JSON event structure.
+        logql = (
+            f'{{juju_model="{juju.model}", juju_application="airflow-coordinator-k8s", '
+            'job="charm-logs"}'
+        )
+        owasp_found = False
+        for _ in range(18):
+            streams = _query_loki_streams(juju, logql, start_ns)
+            for stream in streams:
+                labels = stream.get("stream", {})
+                assert labels.get("juju_model") == juju.model
+                assert labels.get("juju_model_uuid")
+                assert labels.get("juju_application") == "airflow-coordinator-k8s"
+                assert labels.get("juju_charm") == "airflow-coordinator-k8s"
+                assert labels.get("juju_unit") == "airflow-coordinator-k8s/0"
+                assert labels.get("job") == "charm-logs"
+                for _, line in stream.get("values", []):
+                    if "owasp_event" in line:
+                        parsed = json.loads(line[line.index("{") :])
+                        assert "owasp_event" in parsed
+                        assert parsed["owasp_event"]["appid"] == "airflow.coordinator"
+                        owasp_found = True
+            if owasp_found:
+                break
+            time.sleep(5)
+        assert owasp_found, "Expected intact OWASP JSON event in Loki for airflow-coordinator-k8s"
+
+        # Remove the logging relation and verify forwarding stops on subsequent hooks.
+        juju.remove_relation("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(status, "airflow-coordinator-k8s")
+                and jubilant.all_agents_idle(status, "airflow-coordinator-k8s", "otelcol")
+                and "logging" not in status.apps["airflow-coordinator-k8s"].relations
+            ),
+            error=jubilant.any_error,
+        )
+
+        core_info_after = json.loads(
+            juju.cli(
+                "show-unit",
+                "airflow-api-server-mock/0",
+                "--endpoint",
+                "airflow-coordinator",
+                "--format",
+                "json",
+            )
+        )
+        rel_info_after = core_info_after["airflow-api-server-mock/0"]["relation-info"][0]
+        assert json.loads(rel_info_after["application-data"].get("loki-endpoints", "[]")) == []
+
+        after_remove_ns = time.time_ns()
+        juju.config("airflow-coordinator-k8s", {"enable_user_registration": "false"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
+            error=jubilant.any_error,
+        )
+        time.sleep(5)
+        assert _query_loki_streams(juju, logql, after_remove_ns) == []
+
+        # Re-add the logging relation and verify charm logs resume flowing to Loki.
+        readd_ns = time.time_ns()
+        juju.integrate("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(status, "airflow-coordinator-k8s", "otelcol")
+                and jubilant.all_agents_idle(status, "airflow-coordinator-k8s", "otelcol")
+                and "logging" in status.apps["airflow-coordinator-k8s"].relations
+            ),
+            error=jubilant.any_error,
+        )
+        juju.config("airflow-coordinator-k8s", {"enable_user_registration": "true"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
+            error=jubilant.any_error,
+        )
+        readd_found = False
+        for _ in range(18):
+            streams = _query_loki_streams(juju, logql, readd_ns)
+            if any(stream.get("values") for stream in streams):
+                readd_found = True
+                break
+            time.sleep(5)
+        assert readd_found, "Expected charm logs to resume in Loki after logging re-integration"
+    finally:
+        juju.remove_application("otelcol", force=True)
+        juju.remove_application("loki", force=True)
