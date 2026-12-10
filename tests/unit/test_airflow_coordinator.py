@@ -1805,3 +1805,67 @@ class TestAirflowCoordinatorProvides:
         for relation in state_with_errors.relations:
             assert "otlp-endpoint" not in relation.local_app_data
             assert "validation-failures" in relation.local_app_data
+
+    def test_set_airflow_config_with_and_without_loki_endpoints(self, coordinator_context):
+        state = generate_coordinator_state()
+        endpoints = ["http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"]
+
+        with coordinator_context(
+            coordinator_context.on.relation_changed(state.get_relations("airflow-coordinator")[0]),
+            state,
+        ) as manager:
+            manager.charm.provider.set_airflow_config(
+                config_template="template",
+                sensitive_data={"secret": "val"},
+                loki_endpoints=endpoints,
+            )
+            state_with_loki = manager.run()
+
+        for relation in state_with_loki.relations:
+            assert json.loads(relation.local_app_data.get("loki-endpoints")) == endpoints
+
+        with coordinator_context(
+            coordinator_context.on.relation_changed(
+                state_with_loki.get_relations("airflow-coordinator")[0]
+            ),
+            state_with_loki,
+        ) as manager:
+            manager.charm.provider.set_airflow_config(
+                config_template="template",
+                sensitive_data={"secret": "val"},
+                loki_endpoints=None,
+            )
+            state_without_loki = manager.run()
+
+        for relation in state_without_loki.relations:
+            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
+
+    def test_set_validation_errors_clears_loki_endpoints(self, coordinator_waiting_context):
+        state = generate_coordinator_state()
+        endpoints = ["http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"]
+
+        with coordinator_waiting_context(
+            coordinator_waiting_context.on.relation_changed(
+                state.get_relations("airflow-coordinator")[0]
+            ),
+            state,
+        ) as manager:
+            manager.charm.provider.set_airflow_config(
+                config_template="template",
+                sensitive_data={"secret": "val"},
+                loki_endpoints=endpoints,
+            )
+            state_with_loki = manager.run()
+
+        with coordinator_waiting_context(
+            coordinator_waiting_context.on.relation_changed(
+                state_with_loki.get_relations("airflow-coordinator")[0]
+            ),
+            state_with_loki,
+        ) as manager:
+            manager.charm.provider.set_validation_errors()
+            state_with_errors = manager.run()
+
+        for relation in state_with_errors.relations:
+            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
+            assert "validation-failures" in relation.local_app_data
