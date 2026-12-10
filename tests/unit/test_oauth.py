@@ -126,7 +126,7 @@ def _registration_settings(template):
     }
 
 
-@pytest.mark.parametrize("role", [None, "Admin", "Op", "User", "Viewer", "Public"])
+@pytest.mark.parametrize("role", [None, "Op", "User", "Viewer", "Public"])
 @pytest.mark.parametrize("registration_enabled", [False, True])
 def test_default_role_published_to_core_charms(
     context, state_with_oauth, role, registration_enabled
@@ -153,7 +153,7 @@ def test_default_role_published_to_core_charms(
         }
 
 
-@pytest.mark.parametrize("role", ["", "viewer", "Custom", 'User"{{ invalid }}'])
+@pytest.mark.parametrize("role", ["Admin", "", "viewer", "Custom", 'User"{{ invalid }}'])
 @pytest.mark.parametrize("oauth_active", [False, True])
 def test_invalid_default_role_blocks_without_publishing(
     context, state, state_with_oauth, role, oauth_active
@@ -168,14 +168,14 @@ def test_invalid_default_role_blocks_without_publishing(
         updated = context.run(context.on.config_changed(), initial)
 
     assert updated.unit_status == ops.BlockedStatus(
-        "Invalid value for `idp_default_role` config; choose Admin, Op, User, Viewer, or Public"
+        "Invalid value for `idp_default_role` config; choose Op, User, Viewer, or Public"
     )
     publish.assert_not_called()
 
 
 def test_default_role_change_invalid_value_and_recovery(context, state_with_oauth):
     state = context.run(context.on.start(), state_with_oauth)
-    for role in ["Viewer", "Invalid", "User", None, None]:
+    for role in ["Viewer", "Invalid", "Admin", "User", None, None]:
         previous_templates = {
             relation.id: relation.local_app_data["webserver-config-template"]
             for relation in state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)
@@ -194,13 +194,13 @@ def test_default_role_change_invalid_value_and_recovery(context, state_with_oaut
         )
         state = context.run(context.on.config_changed(), state)
 
-        if role == "Invalid":
+        if role in ("Invalid", "Admin"):
             assert isinstance(state.unit_status, ops.BlockedStatus)
         else:
             assert state.unit_status == ops.ActiveStatus()
         for relation in state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME):
             template = relation.local_app_data["webserver-config-template"]
-            if role == "Invalid":
+            if role in ("Invalid", "Admin"):
                 assert template == previous_templates[relation.id]
             else:
                 assert _registration_settings(template)["AUTH_USER_REGISTRATION_ROLE"] == (
@@ -537,9 +537,21 @@ class TestOAuth:
         assert mock_set.called
         webserver_template = mock_set.call_args.kwargs.get("webserver_config_template")
         assert webserver_template is not None
-        assert "admin-group" in webserver_template
-        assert "super-users" in webserver_template
-        assert "staff" in webserver_template
+        module = ast.parse(webserver_template)
+        roles_mapping = next(
+            ast.literal_eval(node.value)
+            for node in module.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "AUTH_ROLES_MAPPING"
+                for target in node.targets
+            )
+        )
+        assert roles_mapping == {
+            "admin-group": ["Admin"],
+            "super-users": ["Admin"],
+            "staff": ["User"],
+        }
 
     def test_oauth_redirect_uri_registered_with_auth_prefix(
         self,

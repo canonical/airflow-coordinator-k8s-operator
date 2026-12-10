@@ -945,8 +945,7 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
             webserver_config_generator.VALID_IDP_DEFAULT_ROLES
         ):
             raise ExceptionWithStatusError(
-                "Invalid value for `idp_default_role` config; "
-                "choose Admin, Op, User, Viewer, or Public",
+                "Invalid value for `idp_default_role` config; choose Op, User, Viewer, or Public",
                 ops.BlockedStatus,
             )
 

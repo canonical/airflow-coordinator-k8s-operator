@@ -23,7 +23,7 @@ _ROLE_DISPLAY_NAMES: dict[str, str] = {
     "viewer": "Viewer",
     "public": "Public",
 }
-VALID_IDP_DEFAULT_ROLES = frozenset(_ROLE_DISPLAY_NAMES.values())
+VALID_IDP_DEFAULT_ROLES = frozenset(_ROLE_DISPLAY_NAMES.values()) - {_ROLE_DISPLAY_NAMES["admin"]}
 
 
 class WebserverConfigError(Exception):
