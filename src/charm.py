@@ -20,8 +20,11 @@ import charms.data_platform_libs.v0.data_interfaces as data_interfaces_v0
 import charms.git_integrator.v0.git as git
 import charms.grafana_k8s.v0.grafana_dashboard as grafana_dashboard
 import charms.hydra.v0.oauth as oauth
+import charms.loki_k8s.v0.charm_logging as charm_logging
+import charms.loki_k8s.v1.loki_push_api as loki_push_api
 import charms.spark_integration_hub_k8s.v0.spark_service_account as spark_service_account
 import cosl
+import cosl.loki_logger
 import mergedeep
 import object_storage
 import ops
@@ -36,6 +39,56 @@ import security_events
 import webserver_config_generator
 
 logger = logging.getLogger(__name__)
+
+# otelcol's attributes/send-loki-logs only promotes juju_* and job to Loki stream labels;
+# upstream charm_logging emits unprefixed keys, which otelcol strips without this filter.
+_JUJU_TOPOLOGY_LABEL_MAP = {
+    "model": "juju_model",
+    "model_uuid": "juju_model_uuid",
+    "application": "juju_application",
+    "unit": "juju_unit",
+    "charm_name": "juju_charm",
+}
+
+
+class _JujuTopologyLogFilter(logging.Filter):
+    """Attach Juju topology labels and ``job='charm-logs'`` to log records."""
+
+    def __init__(self, labels: dict[str, str]) -> None:
+        super().__init__()
+        self._labels = labels
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Merge Juju topology labels and ``job='charm-logs'`` into ``record.labels``."""
+        existing = getattr(record, "labels", None)
+        merged = {**self._labels, "job": "charm-logs"}
+        if isinstance(existing, dict):
+            merged.update(existing)
+        record.labels = merged
+        return True
+
+
+def _with_juju_topology_log_filter(charm_cls: type[ops.CharmBase]) -> type[ops.CharmBase]:
+    """Attach ``_JujuTopologyLogFilter`` to ``LokiHandler`` instances after ``@log_charm``."""
+    original_init = charm_cls.__init__
+
+    def wrapped_init(self: ops.CharmBase, framework: ops.Framework, *args, **kwargs) -> None:
+        original_init(self, framework, *args, **kwargs)
+        if not getattr(self, "_loki_push_api_endpoints", None):
+            return
+        topology_labels = dict(
+            cosl.JujuTopology.from_charm(self).as_dict(remapped_keys=_JUJU_TOPOLOGY_LABEL_MAP)
+        )
+        log_filter = _JujuTopologyLogFilter(topology_labels)
+        for handler in logging.getLogger().handlers:
+            if isinstance(handler, cosl.loki_logger.LokiHandler) and not any(
+                isinstance(f, _JujuTopologyLogFilter) for f in handler.filters
+            ):
+                handler.addFilter(log_filter)
+
+    charm_cls.__init__ = wrapped_init
+    return charm_cls
+
 
 # Opening Jinja2 delimiters. Only the opening ones need neutralising: a stray
 # `}}`/`%}`/`#}` with no matching opener is plain text to Jinja2.
@@ -129,6 +182,8 @@ class ExceptionWithStatusError(Exception):
         return self.status_type(self.message)
 
 
+@_with_juju_topology_log_filter
+@charm_logging.log_charm(logging_endpoints="_loki_push_api_endpoints")
 class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
     """Charm the application."""
 
@@ -208,6 +263,12 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
             dashboards_path="src/grafana_dashboards",
         )
 
+        self._logging = loki_push_api.LokiPushApiConsumer(
+            self,
+            relation_name=constants.LOGGING_RELATION_NAME,
+            forward_alert_rules=False,
+        )
+
         for event in [
             self.on.start,
             self.on.config_changed,
@@ -221,6 +282,9 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
             self.on[constants.AIRFLOW_PROVIDER_CONFIGURATION_RELATION_NAME].relation_broken,
             self.on[constants.SEND_OTLP_RELATION_NAME].relation_changed,
             self.on[constants.SEND_OTLP_RELATION_NAME].relation_broken,
+            self._logging.on.loki_push_api_endpoint_joined,
+            self._logging.on.loki_push_api_endpoint_departed,
+            self.on[constants.LOGGING_RELATION_NAME].relation_broken,
             self._s3_requires.on.storage_connection_info_changed,
             self._s3_requires.on.storage_connection_info_gone,
             self._oauth_requirer.on.oauth_info_changed,
@@ -887,6 +951,16 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
             return None
         return endpoint_obj.endpoint
 
+    @property
+    def _loki_push_api_endpoints(self) -> list[str]:
+        """Return Loki push API endpoint URLs from an active logging relation."""
+        relation = self.model.get_relation(constants.LOGGING_RELATION_NAME)
+        if not relation or not relation.active:
+            return []
+        return [
+            endpoint["url"] for endpoint in self._logging.loki_endpoints if endpoint.get("url")
+        ]
+
     @functools.cached_property
     def _owned_extra_config(self) -> dict:
         """The coordinator's own config contribution on top of the base template.
@@ -1222,6 +1296,7 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
                 sensitive_data=sensitive_data,
                 tls_ca_chains=self.s3_tls_ca_chains,
                 otlp_endpoint=self._otlp_endpoint,
+                loki_endpoints=self._loki_push_api_endpoints,
                 **(
                     {"extra_data": self._spark_service_account_data}
                     if self._spark_service_account_data

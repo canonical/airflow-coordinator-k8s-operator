@@ -78,6 +78,10 @@ requires:
     interface: otlp
     limit: 1
     optional: true
+  logging:
+    interface: loki_push_api
+    limit: 1
+    optional: true
   s3:
     interface: s3
   git:
