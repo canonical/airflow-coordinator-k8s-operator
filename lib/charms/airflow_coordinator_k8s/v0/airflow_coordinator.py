@@ -175,7 +175,7 @@ LIBAPI = 0
 
 # Increment this PATCH version before using `charmcraft publish-lib` or reset
 # to 0 if you are raising the major API version
-LIBPATCH = 12
+LIBPATCH = 13
 
 
 logger = logging.getLogger(__name__)
@@ -766,7 +766,6 @@ class AirflowCoordinatorProviderEventHandler(
                     model.kubernetes_executor_pod_spec = None
                     model.webserver_config_template = None
                     model.otlp_endpoint = None
-                    model.loki_endpoints = None
                     # a truthy value assigned to avoid underlying secret from being deleted
                     model.sensitive_data = json.dumps({})
 
