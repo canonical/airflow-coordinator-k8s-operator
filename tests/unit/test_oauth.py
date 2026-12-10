@@ -318,6 +318,115 @@ def test_provider_group_claim_change_updates_published_template(
 
 
 @pytest.mark.parametrize(
+    ("provider_claim", "claim_name"),
+    [
+        (None, "groups"),
+        ("", "groups"),
+        ("team_memberships", "team_memberships"),
+        (
+            'team"\\{{ignored}}{% ignored %}{# ignored #}',
+            'team"\\{{ignored}}{% ignored %}{# ignored #}',
+        ),
+    ],
+)
+def test_hydra_userinfo_uses_provider_group_claim(
+    context, state_with_oauth, oauth_relation, provider_claim, claim_name
+):
+    data = dict(oauth_relation.remote_app_data)
+    if provider_claim is not None:
+        data["groups"] = provider_claim
+    relation = dataclasses.replace(oauth_relation, remote_app_data=data)
+    state = dataclasses.replace(
+        state_with_oauth,
+        relations=[relation if r.id == relation.id else r for r in state_with_oauth.relations],
+    )
+    state_out = context.run(context.on.relation_changed(relation, remote_unit=0), state)
+    assert state_out.unit_status == ops.ActiveStatus()
+    core_relation = next(
+        iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
+    )
+    template = core_relation.local_app_data["webserver-config-template"]
+    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
+    assert '"last_name": data.get("family_name") or "",\n            "role_keys":' in rendered
+    manager = _security_manager_from_template(template)
+    claims = {"sub": "id", "groups": ["wrong"], claim_name: ["group1"]}
+    manager.oauth_remotes["hydra"].userinfo.return_value = claims
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+    manager.oauth_remotes["hydra"].userinfo.return_value = {"sub": "id"}
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == []
+
+
+@pytest.mark.parametrize("old_claim", [None, "old_memberships"])
+def test_provider_group_claim_change_updates_published_template(
+    context, state_with_oauth, oauth_relation, old_claim
+):
+    if old_claim:
+        relation = dataclasses.replace(
+            oauth_relation,
+            remote_app_data={**oauth_relation.remote_app_data, "groups": old_claim},
+        )
+        state_with_oauth = dataclasses.replace(
+            state_with_oauth,
+            relations=[relation if r.id == relation.id else r for r in state_with_oauth.relations],
+        )
+    state = context.run(context.on.start(), state_with_oauth)
+    old_core_relation = next(
+        iter(state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
+    )
+    old_template = old_core_relation.local_app_data["webserver-config-template"]
+    old_relation = state.get_relation(oauth_relation.id)
+    relation = dataclasses.replace(
+        old_relation,
+        remote_app_data={**old_relation.remote_app_data, "groups": "team_memberships"},
+    )
+    state = dataclasses.replace(
+        state,
+        relations=[relation if r.id == relation.id else r for r in state.relations],
+        # Scenario's generated check info uses a default threshold absent from the plan.
+        containers=[
+            dataclasses.replace(container, check_infos=()) for container in state.containers
+        ],
+    )
+    updated = context.run(context.on.relation_changed(relation, remote_unit=0), state)
+    assert updated.unit_status == ops.ActiveStatus()
+    core_relation = updated.get_relation(old_core_relation.id)
+    template = core_relation.local_app_data["webserver-config-template"]
+    assert template != old_template
+    manager = _security_manager_from_template(template)
+    manager.oauth_remotes["hydra"].userinfo.return_value = {
+        "sub": "id",
+        "groups": ["wrong"],
+        "team_memberships": ["group1"],
+    }
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+    old_relation = updated.get_relation(oauth_relation.id)
+    data = dict(old_relation.remote_app_data)
+    del data["groups"]
+    relation = dataclasses.replace(old_relation, remote_app_data=data)
+    updated = dataclasses.replace(
+        updated,
+        relations=[relation if r.id == relation.id else r for r in updated.relations],
+        containers=[
+            dataclasses.replace(container, check_infos=()) for container in updated.containers
+        ],
+    )
+    restored = context.run(context.on.relation_changed(relation, remote_unit=0), updated)
+    assert restored.unit_status == ops.ActiveStatus()
+    core_relation = restored.get_relation(old_core_relation.id)
+    manager = _security_manager_from_template(
+        core_relation.local_app_data["webserver-config-template"]
+    )
+    manager.oauth_remotes["hydra"].userinfo.return_value = {
+        "sub": "id",
+        "groups": ["group1"],
+        "team_memberships": ["wrong"],
+    }
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+
+@pytest.mark.parametrize(
     ("claims", "expected"),
     [
         (
