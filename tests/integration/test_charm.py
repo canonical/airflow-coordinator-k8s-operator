@@ -1136,6 +1136,7 @@ def test_grafana_dashboards_integration(juju: jubilant.Juju):
     finally:
         logger.info("Removing opentelemetry-collector-k8s")
         juju.remove_application("otelcol", force=True)
+        juju.wait(lambda status: "otelcol" not in status.apps)
 
 
 def _query_loki_streams(
@@ -1311,3 +1312,4 @@ def test_logging_integration(juju: jubilant.Juju):
     finally:
         juju.remove_application("otelcol", force=True)
         juju.remove_application("loki", force=True)
+        juju.wait(lambda status: "otelcol" not in status.apps and "loki" not in status.apps)
