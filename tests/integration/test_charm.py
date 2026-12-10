@@ -1153,6 +1153,29 @@ def _query_loki_streams(
     return payload.get("data", {}).get("result", [])
 
 
+def _poll_loki_endpoints_from_core(juju: jubilant.Juju, timeout_attempts: int = 12) -> list[str]:
+    """Poll airflow-api-server-mock/0's airflow-coordinator databag for loki-endpoints."""
+    import time
+
+    for _ in range(timeout_attempts):
+        core_info = json.loads(
+            juju.cli(
+                "show-unit",
+                "airflow-api-server-mock/0",
+                "--endpoint",
+                "airflow-coordinator",
+                "--format",
+                "json",
+            )
+        )
+        rel_info = core_info["airflow-api-server-mock/0"]["relation-info"][0]
+        endpoints = json.loads(rel_info["application-data"].get("loki-endpoints", "[]"))
+        if endpoints:
+            return endpoints
+        time.sleep(5)
+    return []
+
+
 def test_logging_integration(juju: jubilant.Juju):
     """Verify coordinator charm logs & OWASP JSON events reach Loki and stop on removal."""
     import time
@@ -1178,33 +1201,19 @@ def test_logging_integration(juju: jubilant.Juju):
             error=jubilant.any_error,
         )
 
-        # Wait until Loki's ingester ring is ready to accept pushes.
+        # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
         for _ in range(24):
-            if "ready" in juju.ssh("loki/0", "curl -s http://localhost:3100/ready").lower():
+            status_code = juju.ssh(
+                "loki/0", "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready"
+            ).strip()
+            if status_code == "200":
                 break
             time.sleep(5)
         else:
             raise AssertionError("Loki did not become ready to ingest logs")
 
         # Verify loki-endpoints is propagated to the airflow-coordinator relation databag.
-        loki_endpoints: list[str] = []
-        for _ in range(12):
-            core_info = json.loads(
-                juju.cli(
-                    "show-unit",
-                    "airflow-api-server-mock/0",
-                    "--endpoint",
-                    "airflow-coordinator",
-                    "--format",
-                    "json",
-                )
-            )
-            rel_info = core_info["airflow-api-server-mock/0"]["relation-info"][0]
-            loki_endpoints = json.loads(rel_info["application-data"].get("loki-endpoints", "[]"))
-            if loki_endpoints:
-                break
-            time.sleep(5)
-        assert len(loki_endpoints) == 1
+        assert len(_poll_loki_endpoints_from_core(juju)) == 1
 
         # Trigger a security-audited config change so an OWASP JSON event is emitted.
         start_ns = time.time_ns()
@@ -1271,10 +1280,10 @@ def test_logging_integration(juju: jubilant.Juju):
             lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
             error=jubilant.any_error,
         )
-        time.sleep(5)
+        time.sleep(15)
         assert _query_loki_streams(juju, logql, after_remove_ns) == []
 
-        # Re-add the logging relation and verify charm logs resume flowing to Loki.
+        # Re-add the logging relation and verify endpoints are propagated and logs resume.
         readd_ns = time.time_ns()
         juju.integrate("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
         juju.wait(
@@ -1285,6 +1294,7 @@ def test_logging_integration(juju: jubilant.Juju):
             ),
             error=jubilant.any_error,
         )
+        assert len(_poll_loki_endpoints_from_core(juju)) == 1
         juju.config("airflow-coordinator-k8s", {"enable_user_registration": "true"})
         juju.wait(
             lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),

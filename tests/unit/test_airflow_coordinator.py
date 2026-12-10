@@ -1840,7 +1840,7 @@ class TestAirflowCoordinatorProvides:
         for relation in state_without_loki.relations:
             assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
 
-    def test_set_validation_errors_clears_loki_endpoints(self, coordinator_waiting_context):
+    def test_set_validation_errors_preserves_loki_endpoints(self, coordinator_waiting_context):
         state = generate_coordinator_state()
         endpoints = ["http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"]
 
@@ -1867,5 +1867,5 @@ class TestAirflowCoordinatorProvides:
             state_with_errors = manager.run()
 
         for relation in state_with_errors.relations:
-            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
+            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == endpoints
             assert "validation-failures" in relation.local_app_data
