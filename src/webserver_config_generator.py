@@ -135,6 +135,7 @@ class WebserverConfigGenerator:
                 authorization_endpoint=provider_info.authorization_endpoint,
                 jwks_endpoint=provider_info.jwks_endpoint,
                 userinfo_endpoint=provider_info.userinfo_endpoint,
+                groups_claim=provider_info.groups or "groups",
                 auth_roles_mapping=auth_roles_mapping,
                 enable_user_registration=self._charm.config[
                     constants.ENABLE_USER_REGISTRATION_CONFIG
