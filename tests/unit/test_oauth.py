@@ -5,7 +5,10 @@
 
 import ast
 import configparser
+import contextlib
 import dataclasses
+import sys
+import types
 import unittest.mock
 from urllib.parse import urlsplit
 
@@ -14,6 +17,7 @@ import charms.hydra.v0.oauth as oauth
 import ops
 import ops.testing
 import pytest
+from jinja2 import Template
 
 import constants
 
@@ -79,6 +83,211 @@ def mock_get_provider_info(oauth_relation):
         ),
     ) as mock:
         yield mock
+
+
+@pytest.fixture
+def oauth_security_manager(context, state_with_oauth, mock_get_provider_info):
+    """Execute the generated config with a lightweight FAB security manager."""
+    state_out = context.run(context.on.start(), state_with_oauth)
+    relation = next(iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)))
+    return _security_manager_from_template(relation.local_app_data["webserver-config-template"])
+
+
+def _security_manager_from_template(template):
+    class BaseSecurityManager:
+        def get_oauth_user_info(self, provider, response):
+            return {"provider": provider, "response": response}
+
+    modules = {
+        "flask_appbuilder.security.manager": types.SimpleNamespace(AUTH_OAUTH=1),
+        "airflow.providers.fab.auth_manager.security_manager.override": types.SimpleNamespace(
+            FabAirflowSecurityManagerOverride=BaseSecurityManager
+        ),
+    }
+    namespace = {}
+    with unittest.mock.patch.dict(sys.modules, modules):
+        rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
+        exec(compile(rendered, "webserver_config.py", "exec"), namespace)
+    manager = namespace["SECURITY_MANAGER_CLASS"]()
+    manager.oauth_remotes = {"hydra": unittest.mock.Mock()}
+    return manager
+
+
+@pytest.mark.parametrize(
+    ("provider_claim", "claim_name"),
+    [
+        (None, "groups"),
+        ("", "groups"),
+        ("team_memberships", "team_memberships"),
+        (
+            'team"\\{{ignored}}{% ignored %}{# ignored #}',
+            'team"\\{{ignored}}{% ignored %}{# ignored #}',
+        ),
+    ],
+)
+def test_hydra_userinfo_uses_provider_group_claim(
+    context, state_with_oauth, oauth_relation, provider_claim, claim_name
+):
+    data = dict(oauth_relation.remote_app_data)
+    if provider_claim is not None:
+        data["groups"] = provider_claim
+    relation = dataclasses.replace(oauth_relation, remote_app_data=data)
+    state = dataclasses.replace(
+        state_with_oauth,
+        relations=[relation if r.id == relation.id else r for r in state_with_oauth.relations],
+    )
+    state_out = context.run(context.on.relation_changed(relation, remote_unit=0), state)
+    assert state_out.unit_status == ops.ActiveStatus()
+    core_relation = next(
+        iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
+    )
+    template = core_relation.local_app_data["webserver-config-template"]
+    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
+    assert '"last_name": data.get("family_name") or "",\n            "role_keys":' in rendered
+    manager = _security_manager_from_template(template)
+    claims = {"sub": "id", "groups": ["wrong"], claim_name: ["group1"]}
+    manager.oauth_remotes["hydra"].userinfo.return_value = claims
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+    manager.oauth_remotes["hydra"].userinfo.return_value = {"sub": "id"}
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == []
+
+
+@pytest.mark.parametrize("old_claim", [None, "old_memberships"])
+def test_provider_group_claim_change_updates_published_template(
+    context, state_with_oauth, oauth_relation, old_claim
+):
+    if old_claim:
+        relation = dataclasses.replace(
+            oauth_relation,
+            remote_app_data={**oauth_relation.remote_app_data, "groups": old_claim},
+        )
+        state_with_oauth = dataclasses.replace(
+            state_with_oauth,
+            relations=[relation if r.id == relation.id else r for r in state_with_oauth.relations],
+        )
+    state = context.run(context.on.start(), state_with_oauth)
+    old_core_relation = next(
+        iter(state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
+    )
+    old_template = old_core_relation.local_app_data["webserver-config-template"]
+    old_relation = state.get_relation(oauth_relation.id)
+    relation = dataclasses.replace(
+        old_relation,
+        remote_app_data={**old_relation.remote_app_data, "groups": "team_memberships"},
+    )
+    state = dataclasses.replace(
+        state,
+        relations=[relation if r.id == relation.id else r for r in state.relations],
+        # Scenario's generated check info uses a default threshold absent from the plan.
+        containers=[
+            dataclasses.replace(container, check_infos=()) for container in state.containers
+        ],
+    )
+    updated = context.run(context.on.relation_changed(relation, remote_unit=0), state)
+    assert updated.unit_status == ops.ActiveStatus()
+    core_relation = updated.get_relation(old_core_relation.id)
+    template = core_relation.local_app_data["webserver-config-template"]
+    assert template != old_template
+    manager = _security_manager_from_template(template)
+    manager.oauth_remotes["hydra"].userinfo.return_value = {
+        "sub": "id",
+        "groups": ["wrong"],
+        "team_memberships": ["group1"],
+    }
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+    old_relation = updated.get_relation(oauth_relation.id)
+    data = dict(old_relation.remote_app_data)
+    del data["groups"]
+    relation = dataclasses.replace(old_relation, remote_app_data=data)
+    updated = dataclasses.replace(
+        updated,
+        relations=[relation if r.id == relation.id else r for r in updated.relations],
+        containers=[
+            dataclasses.replace(container, check_infos=()) for container in updated.containers
+        ],
+    )
+    restored = context.run(context.on.relation_changed(relation, remote_unit=0), updated)
+    assert restored.unit_status == ops.ActiveStatus()
+    core_relation = restored.get_relation(old_core_relation.id)
+    manager = _security_manager_from_template(
+        core_relation.local_app_data["webserver-config-template"]
+    )
+    manager.oauth_remotes["hydra"].userinfo.return_value = {
+        "sub": "id",
+        "groups": ["group1"],
+        "team_memberships": ["wrong"],
+    }
+    assert manager.get_oauth_user_info("hydra", {})["role_keys"] == ["group1"]
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        (
+            {
+                "email": "user@example.com",
+                "sub": "id",
+                "given_name": "A",
+                "family_name": "B",
+                "groups": ["team"],
+            },
+            {
+                "username": "id",
+                "email": "user@example.com",
+                "first_name": "A",
+                "last_name": "B",
+                "role_keys": ["team"],
+            },
+        ),
+        (
+            {"sub": "id"},
+            {"username": "id", "email": "", "first_name": "", "last_name": "", "role_keys": []},
+        ),
+        (
+            {"email": "", "sub": "id", "groups": None},
+            {"username": "id", "email": "", "first_name": "", "last_name": "", "role_keys": []},
+        ),
+    ],
+)
+def test_hydra_userinfo_mapping(oauth_security_manager, claims, expected):
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.return_value = claims
+    assert oauth_security_manager.get_oauth_user_info("hydra", {}) == expected
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.assert_called_once_with()
+
+
+def test_hydra_userinfo_username_remains_stable_when_email_changes(oauth_security_manager):
+    remote = oauth_security_manager.oauth_remotes["hydra"]
+    remote.userinfo.return_value = {"sub": "id", "email": "first@example.com"}
+    first = oauth_security_manager.get_oauth_user_info("hydra", {})
+    remote.userinfo.return_value = {"sub": "id", "email": "second@example.com"}
+    second = oauth_security_manager.get_oauth_user_info("hydra", {})
+
+    assert first["username"] == second["username"] == "id"
+    assert (first["email"], second["email"]) == ("first@example.com", "second@example.com")
+
+
+@pytest.mark.parametrize(
+    "claims", [{}, {"email": "user@example.com"}, {"sub": ""}, {"sub": None}, {"sub": 123}]
+)
+def test_hydra_userinfo_requires_identity_and_propagates_errors(oauth_security_manager, claims):
+    remote = oauth_security_manager.oauth_remotes["hydra"]
+    remote.userinfo.return_value = claims
+    with pytest.raises(ValueError, match="sub"):
+        oauth_security_manager.get_oauth_user_info("hydra", {})
+    remote.userinfo.side_effect = RuntimeError("userinfo request failed")
+    with pytest.raises(RuntimeError, match="userinfo request failed"):
+        oauth_security_manager.get_oauth_user_info("hydra", {})
+
+
+def test_other_oauth_provider_delegates_to_fab(oauth_security_manager):
+    response = {"token": "test"}
+    assert oauth_security_manager.get_oauth_user_info("other", resp=response) == {
+        "provider": "other",
+        "response": response,
+    }
+    oauth_security_manager.oauth_remotes["hydra"].userinfo.assert_not_called()
 
 
 class TestOAuth:
@@ -281,6 +490,11 @@ class TestOAuth:
         )
         providers = ast.literal_eval(providers_node)
         assert len(providers) == 1
+        assert providers[0]["remote_app"]["api_base_url"] == OAUTH_PROVIDER_INFO["issuer_url"]
+        assert (
+            providers[0]["remote_app"]["userinfo_endpoint"]
+            == OAUTH_PROVIDER_INFO["userinfo_endpoint"]
+        )
         assert urlsplit(client_config.redirect_uri).path == (
             f"/auth/oauth-authorized/{providers[0]['name']}"
         )
@@ -330,22 +544,43 @@ class TestOAuth:
         assert mock_update.called
         assert mock_update.call_args.args[0].redirect_uri == expected_redirect_uri
 
-    def test_oauth_provider_info_unavailable_does_not_block(
+    @pytest.mark.parametrize("missing_userinfo", [False, True])
+    def test_oauth_invalid_provider_info_blocks(
         self,
         context,
         state_with_oauth,
+        oauth_relation,
+        missing_userinfo,
     ):
-        """If get_provider_info raises the charm must remain Active and must
-        not include auth_manager or webserver config data in its output.
-        """
-        with unittest.mock.patch.object(
-            oauth.OAuthRequirer,
-            "get_provider_info",
-            side_effect=Exception("Invalid oauth provider config in relation"),
-        ):
+        """Invalid provider data blocks without publishing an auth manager."""
+        if missing_userinfo:
+            data = dict(oauth_relation.remote_app_data)
+            del data["userinfo_endpoint"]
+            relation = dataclasses.replace(oauth_relation, remote_app_data=data)
+            state_with_oauth = dataclasses.replace(
+                state_with_oauth,
+                relations=[
+                    relation if r.id == relation.id else r for r in state_with_oauth.relations
+                ],
+            )
+        mock_provider = (
+            contextlib.nullcontext()
+            if missing_userinfo
+            else unittest.mock.patch.object(
+                oauth.OAuthRequirer,
+                "get_provider_info",
+                side_effect=Exception("Invalid oauth provider config in relation"),
+            )
+        )
+        with mock_provider:
             state_out = context.run(context.on.start(), state_with_oauth)
 
-        assert state_out.unit_status == ops.BlockedStatus(constants.INVALID_OAUTH_RELATION_MESSAGE)
+        expected = (
+            "Missing OAuth provider fields: userinfo_endpoint"
+            if missing_userinfo
+            else constants.INVALID_OAUTH_RELATION_MESSAGE
+        )
+        assert state_out.unit_status == ops.BlockedStatus(expected)
 
         for relation in state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME):
             config_template = relation.local_app_data.get("config-template", "")
@@ -401,21 +636,32 @@ class TestOAuth:
             config_template = relation.local_app_data.get("config-template", "")
             assert "auth_manager" not in config_template
 
+    @pytest.mark.parametrize("empty_field", [None, "userinfo_endpoint", "issuer_url"])
     def test_oauth_config_changed_event_triggers_reconcile(
         self,
         context,
         state_with_oauth,
         mock_get_provider_info,
+        empty_field,
     ):
         """config_changed (also bound to _reconcile) with an active oauth
         relation leaves the charm in ActiveStatus and includes webserver
         config data in the set_airflow_config call.
         """
+        if empty_field:
+            setattr(mock_get_provider_info.return_value, empty_field, "")
         with unittest.mock.patch.object(
             airflow_coordinator.AirflowCoordinatorProvides,
             "set_airflow_config",
         ) as mock_set:
             state_out = context.run(context.on.config_changed(), state_with_oauth)
+
+        if empty_field:
+            assert state_out.unit_status == ops.BlockedStatus(
+                f"Missing OAuth provider fields: {empty_field}"
+            )
+            mock_set.assert_not_called()
+            return
 
         assert state_out.unit_status == ops.ActiveStatus()
 

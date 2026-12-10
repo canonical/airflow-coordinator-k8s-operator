@@ -1,4 +1,29 @@
+from airflow.providers.fab.auth_manager.security_manager.override import (
+    FabAirflowSecurityManagerOverride,
+)
 from flask_appbuilder.security.manager import AUTH_OAUTH
+
+
+class HydraSecurityManager(FabAirflowSecurityManagerOverride):
+    def get_oauth_user_info(self, provider, resp):
+        if provider != "hydra":
+            return super().get_oauth_user_info(provider, resp)
+
+        data = self.oauth_remotes[provider].userinfo()
+        username = data.get("sub")
+        if not isinstance(username, str) or not username:
+            raise ValueError("OAuth user info is missing a valid sub")
+        return {
+            "username": username,
+            "email": data.get("email") or "",
+            "first_name": data.get("given_name") or "",
+            "last_name": data.get("family_name") or "",
+{#- Escape braces because core charms render this template a second time. #}
+            "role_keys": data.get({{ groups_claim | tojson | replace("{", "\\u007b") | replace("}", "\\u007d") }}) or [],
+        }
+
+
+SECURITY_MANAGER_CLASS = HydraSecurityManager
 
 # Set Authentication Type to OAuth
 AUTH_TYPE = AUTH_OAUTH
@@ -27,6 +52,7 @@ OAUTH_PROVIDERS = [
             "access_token_url": {{ token_endpoint | tojson }},
             "authorize_url": {{ authorization_endpoint | tojson }},
             "jwks_uri": {{ jwks_endpoint | tojson }},
+            "userinfo_endpoint": {{ userinfo_endpoint | tojson }},
         },
     }
 ]

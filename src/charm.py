@@ -25,6 +25,7 @@ import charms.loki_k8s.v1.loki_push_api as loki_push_api
 import charms.spark_integration_hub_k8s.v0.spark_service_account as spark_service_account
 import cosl
 import cosl.loki_logger
+import jsonschema
 import mergedeep
 import object_storage
 import ops
@@ -1106,6 +1107,18 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
         try:
             # Validates proper oauth relation data if oauth relation exists
             self._oauth_active
+        except oauth.DataValidationError as e:
+            cause = e.__cause__
+            if isinstance(cause, jsonschema.ValidationError) and cause.validator == "required":
+                missing = [field for field in cause.validator_value if field not in cause.instance]
+                raise ExceptionWithStatusError(
+                    f"Missing OAuth provider fields: {', '.join(missing)}",
+                    ops.BlockedStatus,
+                ) from e
+            raise ExceptionWithStatusError(
+                constants.INVALID_OAUTH_RELATION_MESSAGE,
+                ops.BlockedStatus,
+            ) from e
         except Exception:
             raise ExceptionWithStatusError(
                 constants.INVALID_OAUTH_RELATION_MESSAGE,

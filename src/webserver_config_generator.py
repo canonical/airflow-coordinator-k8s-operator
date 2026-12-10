@@ -84,7 +84,7 @@ class WebserverConfigGenerator:
         This template is distributed to core charms via the coordinator relation
         and rendered downstream with the actual secret value.
 
-        Returns None when OAuth is not active or required fields are missing.
+        Returns None when OAuth is not active.
         """
         provider_info = self._provider_info
         if not provider_info:
@@ -95,9 +95,11 @@ class WebserverConfigGenerator:
             for field in (
                 "client_id",
                 "scope",
+                "issuer_url",
                 "token_endpoint",
                 "authorization_endpoint",
                 "jwks_endpoint",
+                "userinfo_endpoint",
             )
             if not getattr(provider_info, field, None)
         ]
@@ -106,12 +108,7 @@ class WebserverConfigGenerator:
                 "OauthProviderConfig missing required fields: %s — cannot render webserver config",
                 missing,
             )
-            raise WebserverConfigError("Missing OauthProviderConfig fields")
-
-        api_base_url = self._charm._config_generator._api_server_base_url
-        if not api_base_url:
-            logger.warning("api_base_url is empty; cannot render webserver config template")
-            raise WebserverConfigError("api_server_base_url is empty")
+            raise WebserverConfigError(f"Missing OAuth provider fields: {', '.join(missing)}")
 
         auth_roles_mapping = _build_roles_mapping(
             {
@@ -132,11 +129,13 @@ class WebserverConfigGenerator:
                 # client_secret stays as a Jinja2 placeholder so that downstream
                 # charms render it with the actual secret from sensitive_data.
                 webserver_config__client_secret="{{ webserver_config__client_secret }}",
-                api_base_url=api_base_url,
+                api_base_url=provider_info.issuer_url,
                 scope=constants.OAUTH_SCOPE,
                 token_endpoint=provider_info.token_endpoint,
                 authorization_endpoint=provider_info.authorization_endpoint,
                 jwks_endpoint=provider_info.jwks_endpoint,
+                userinfo_endpoint=provider_info.userinfo_endpoint,
+                groups_claim=provider_info.groups or "groups",
                 auth_roles_mapping=auth_roles_mapping,
                 enable_user_registration=self._charm.config[
                     constants.ENABLE_USER_REGISTRATION_CONFIG
