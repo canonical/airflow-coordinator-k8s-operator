@@ -92,7 +92,7 @@ the pebble workload container
 to render and write the k8s executor pod spec
 8. `write_kubernetes_executor_pod_spec(filepath)`: renders and writes the k8s
 executor pod spec into the pebble workload container
-9. `can_write_webserver_config`: all prerequisities met to be able to render and
+9. `can_write_webserver_config`: all prerequisites to be able to render and
 write the webserver config file
 10. `webserver_config_needs_update(filepath)`: if the webserver config file in
 the relation has drifted from the contents of file on the workload container
@@ -294,6 +294,9 @@ class AirflowCoordinatorProviderModel(data_interfaces.BaseCommonModel):
 
     # HTTP OTLP endpoint URL from the coordinator's send-otlp relation
     otlp_endpoint: typing.Optional[str] = None
+
+    # Loki push API endpoint URLs from the coordinator's logging relation
+    loki_endpoints: typing.Optional[list[str]] = None
 
     # hack to enable databag diff computation with data_interfaces v1 charm lib
     request_id: str = pydantic.Field(default="fixed_request_id", exclude=True)
@@ -684,6 +687,7 @@ class AirflowCoordinatorProviderEventHandler(
         tls_ca_chains: dict[str, str] = {},
         extra_data: typing.Optional[dict[str, str]] = None,
         otlp_endpoint: typing.Optional[str] = None,
+        loki_endpoints: typing.Optional[list[str]] = None,
     ):
         """Update data to send to related core charms."""
         if not self.interface.relations:
@@ -710,6 +714,7 @@ class AirflowCoordinatorProviderEventHandler(
                     model.kubernetes_executor_pod_spec = kubernetes_executor_pod_spec
                     model.webserver_config_template = webserver_config_template
                     model.otlp_endpoint = otlp_endpoint
+                    model.loki_endpoints = loki_endpoints or None
 
                     if sensitive_data:
                         model.sensitive_data = json.dumps(sensitive_data)
@@ -731,6 +736,7 @@ class AirflowCoordinatorProviderEventHandler(
                     tls_ca_chains=tls_ca_chains,
                     extra_data=extra_data or None,
                     otlp_endpoint=otlp_endpoint,
+                    loki_endpoints=loki_endpoints or None,
                 )
 
             self.interface.write_model(relation.id, model)
@@ -758,6 +764,7 @@ class AirflowCoordinatorProviderEventHandler(
                     model.kubernetes_executor_pod_spec = None
                     model.webserver_config_template = None
                     model.otlp_endpoint = None
+                    model.loki_endpoints = None
                     # a truthy value assigned to avoid underlying secret from being deleted
                     model.sensitive_data = json.dumps({})
 
@@ -859,6 +866,15 @@ class AirflowCoordinatorRequires(ops.Object):
             return None
         content = self.provider_content
         return content.otlp_endpoint if content else None
+
+    @property
+    def loki_endpoints(self) -> list[str]:
+        """Return the Loki push API endpoint URLs shared by the coordinator, if any."""
+        relation = self._charm.model.get_relation(self._relation_name)
+        if not relation or not relation.active:
+            return []
+        content = self.provider_content
+        return list(content.loki_endpoints) if content and content.loki_endpoints else []
 
     @property
     def can_write_airflow_config(self) -> bool:
@@ -1285,6 +1301,7 @@ class AirflowCoordinatorProvides(ops.Object):
         tls_ca_chains: dict[str, str] = {},
         extra_data: typing.Optional[dict[str, str]] = None,
         otlp_endpoint: typing.Optional[str] = None,
+        loki_endpoints: typing.Optional[list[str]] = None,
     ) -> None:
         """Update config with related core charms.
 
@@ -1297,6 +1314,7 @@ class AirflowCoordinatorProvides(ops.Object):
             tls_ca_chains: mapping from filename to tls ca chain file contents
             extra_data: Any additional data that helps airflow's integration with external projects
             otlp_endpoint: (optional) HTTP OTLP endpoint URL for OpenTelemetry telemetry export.
+            loki_endpoints: (optional) Loki push API endpoint URLs for charm logging.
         """
         self._provider_handler.update_content(
             config_template=config_template,
@@ -1306,4 +1324,5 @@ class AirflowCoordinatorProvides(ops.Object):
             tls_ca_chains=tls_ca_chains,
             extra_data=extra_data,
             otlp_endpoint=otlp_endpoint,
+            loki_endpoints=loki_endpoints,
         )
