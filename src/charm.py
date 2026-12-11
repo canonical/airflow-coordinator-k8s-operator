@@ -941,6 +941,14 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
         # Ensures validity of provided secret and proper retrieval of fernet key
         self._fernet_key
 
+        if self.config[constants.IDP_DEFAULT_ROLE_CONFIG] not in (
+            webserver_config_generator.VALID_IDP_DEFAULT_ROLES
+        ):
+            raise ExceptionWithStatusError(
+                "Invalid value for `idp_default_role` config; choose Op, User, Viewer, or Public",
+                ops.BlockedStatus,
+            )
+
         try:
             timezone = self.config.get(constants.CORE_DEFAULT_TIMEZONE_CONFIG, "")
 

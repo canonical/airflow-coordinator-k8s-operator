@@ -113,6 +113,101 @@ def _security_manager_from_template(template):
     return manager
 
 
+def _registration_settings(template):
+    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
+    module = ast.parse(rendered)
+    return {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in module.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id
+        in ("AUTH_USER_REGISTRATION", "AUTH_USER_REGISTRATION_ROLE", "AUTH_ROLES_SYNC_AT_LOGIN")
+    }
+
+
+@pytest.mark.parametrize("role", [None, "Op", "User", "Viewer", "Public"])
+@pytest.mark.parametrize("registration_enabled", [False, True])
+def test_default_role_published_to_core_charms(
+    context, state_with_oauth, role, registration_enabled
+):
+    config = {
+        **state_with_oauth.config,
+        constants.ENABLE_USER_REGISTRATION_CONFIG: registration_enabled,
+    }
+    if role is not None:
+        config[constants.IDP_DEFAULT_ROLE_CONFIG] = role
+    state = dataclasses.replace(state_with_oauth, config=config)
+
+    updated = context.run(context.on.config_changed(), state)
+
+    assert updated.unit_status == ops.ActiveStatus()
+    relations = updated.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)
+    assert relations
+    for relation in relations:
+        settings = _registration_settings(relation.local_app_data["webserver-config-template"])
+        assert settings == {
+            "AUTH_USER_REGISTRATION": registration_enabled,
+            "AUTH_USER_REGISTRATION_ROLE": role or "Public",
+            "AUTH_ROLES_SYNC_AT_LOGIN": True,
+        }
+
+
+@pytest.mark.parametrize("role", ["Admin", "", "viewer", "Custom", 'User"{{ invalid }}'])
+@pytest.mark.parametrize("oauth_active", [False, True])
+def test_invalid_default_role_blocks_without_publishing(
+    context, state, state_with_oauth, role, oauth_active
+):
+    initial = state_with_oauth if oauth_active else state
+    initial = dataclasses.replace(
+        initial, config={**initial.config, constants.IDP_DEFAULT_ROLE_CONFIG: role}
+    )
+    with unittest.mock.patch.object(
+        airflow_coordinator.AirflowCoordinatorProvides, "set_airflow_config"
+    ) as publish:
+        updated = context.run(context.on.config_changed(), initial)
+
+    assert updated.unit_status == ops.BlockedStatus(
+        "Invalid value for `idp_default_role` config; choose Op, User, Viewer, or Public"
+    )
+    publish.assert_not_called()
+
+
+def test_default_role_change_invalid_value_and_recovery(context, state_with_oauth):
+    state = context.run(context.on.start(), state_with_oauth)
+    for role in ["Viewer", "Invalid", "Admin", "User", None, None]:
+        previous_templates = {
+            relation.id: relation.local_app_data["webserver-config-template"]
+            for relation in state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)
+        }
+        config = dict(state.config)
+        if role is None:
+            config.pop(constants.IDP_DEFAULT_ROLE_CONFIG, None)
+        else:
+            config[constants.IDP_DEFAULT_ROLE_CONFIG] = role
+        state = dataclasses.replace(
+            state,
+            config=config,
+            containers=[
+                dataclasses.replace(container, check_infos=()) for container in state.containers
+            ],
+        )
+        state = context.run(context.on.config_changed(), state)
+
+        if role in ("Invalid", "Admin"):
+            assert isinstance(state.unit_status, ops.BlockedStatus)
+        else:
+            assert state.unit_status == ops.ActiveStatus()
+        for relation in state.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME):
+            template = relation.local_app_data["webserver-config-template"]
+            if role in ("Invalid", "Admin"):
+                assert template == previous_templates[relation.id]
+            else:
+                assert _registration_settings(template)["AUTH_USER_REGISTRATION_ROLE"] == (
+                    role or "Public"
+                )
+
+
 @pytest.mark.parametrize(
     ("provider_claim", "claim_name"),
     [
@@ -442,9 +537,21 @@ class TestOAuth:
         assert mock_set.called
         webserver_template = mock_set.call_args.kwargs.get("webserver_config_template")
         assert webserver_template is not None
-        assert "admin-group" in webserver_template
-        assert "super-users" in webserver_template
-        assert "staff" in webserver_template
+        module = ast.parse(webserver_template)
+        roles_mapping = next(
+            ast.literal_eval(node.value)
+            for node in module.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "AUTH_ROLES_MAPPING"
+                for target in node.targets
+            )
+        )
+        assert roles_mapping == {
+            "admin-group": ["Admin"],
+            "super-users": ["Admin"],
+            "staff": ["User"],
+        }
 
     def test_oauth_redirect_uri_registered_with_auth_prefix(
         self,
