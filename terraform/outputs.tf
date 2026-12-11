@@ -18,5 +18,6 @@ output "requires" {
     airflow_provider_configuration = "airflow-provider-configuration"
     oauth                          = "oauth"
     send_otlp                      = "send-otlp"
+    logging                        = "logging"
   }
 }

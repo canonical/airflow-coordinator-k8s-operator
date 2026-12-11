@@ -806,7 +806,7 @@
             "uid": "${lokids}"
           },
           "editorMode": "code",
-          "expr": "{juju_charm=~\"airflow-(scheduler|dag-processor|triggerer|api-server)-k8s\", juju_model=~\"$juju_model\", juju_model_uuid=~\"$juju_model_uuid\", juju_application=~\"$juju_application\", juju_unit=~\"$juju_unit\"} |= ``",
+          "expr": "{juju_charm=~\"airflow-(scheduler|dag-processor|triggerer|api-server)-k8s\", juju_model=~\"$juju_model\", juju_model_uuid=~\"$juju_model_uuid\", juju_application=~\"$juju_application\", juju_unit=~\"$juju_unit\", job!=\"charm-logs\"} |= ``",
           "queryType": "range",
           "refId": "A"
         }

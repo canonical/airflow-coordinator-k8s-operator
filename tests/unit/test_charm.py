@@ -8,12 +8,14 @@ import copy
 import dataclasses
 import io
 import json
+import logging
 import unittest.mock
 
 import charms.airflow_coordinator_k8s.v0.airflow_coordinator as airflow_coordinator
 import charms.git_integrator.v0.git as git
 import charms.spark_integration_hub_k8s.v0.spark_service_account as spark_service_account
 import cosl
+import cosl.loki_logger
 import ops
 import ops.testing
 import pytest
@@ -25,6 +27,7 @@ from conftest import (
 
 import command_executor
 import constants
+import security_events
 from charm import AirflowCoordinatorK8SOperatorCharm
 from connection_manager import S3ConnectionInfo
 
@@ -2561,6 +2564,7 @@ class TestSendOtlp:
             loki_expr
         )
         assert 'juju_application=~".+"' in loki_expr
+        assert 'job!="charm-logs"' in loki_expr
         assert '| detected_level="error"' in loki_expr
 
     def test_otlp_rules_not_published_on_non_leader(
@@ -2730,3 +2734,118 @@ class TestGrafanaDashboards:
         )
 
         assert state_out.unit_status == ops.ActiveStatus()
+
+
+class TestCharmLogging:
+    def test_loki_endpoints_empty_without_logging_relation(
+        self, context, state, mock_command_executor, workload_container
+    ):
+        """Verify _loki_push_api_endpoints is empty when logging relation is absent."""
+        with context(context.on.start(), state) as manager:
+            assert manager.charm._loki_push_api_endpoints == []
+            state_out = manager.run()
+
+        assert state_out.unit_status == ops.ActiveStatus()
+        for relation in state_out.get_relations("airflow-coordinator"):
+            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
+
+    def test_logging_relation_configures_loki_handler_and_propagates_endpoints(
+        self, context, state, mock_command_executor, workload_container
+    ):
+        """Verify logging relation attaches LokiHandler with juju_* topology and propagates URL."""
+        endpoint_url = "http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"
+        logging_relation = ops.testing.Relation(
+            "logging",
+            remote_units_data={0: {"endpoint": json.dumps({"url": endpoint_url})}},
+        )
+        state_with_logging = dataclasses.replace(
+            state,
+            relations=[*state.relations, logging_relation],
+        )
+
+        root_logger = logging.getLogger()
+        before_handlers = list(root_logger.handlers)
+        try:
+            with (
+                unittest.mock.patch.object(cosl.loki_logger.LokiHandler, "emit") as mock_emit,
+                context(context.on.relation_changed(logging_relation), state_with_logging) as mgr,
+            ):
+                assert mgr.charm._loki_push_api_endpoints == [endpoint_url]
+                loki_handlers = [
+                    h
+                    for h in root_logger.handlers
+                    if h not in before_handlers and isinstance(h, cosl.loki_logger.LokiHandler)
+                ]
+                assert len(loki_handlers) == 1
+                labels = loki_handlers[0].emitter.labels
+                assert labels["model"] == state.model.name
+                assert labels["model_uuid"] == state.model.uuid
+                assert labels["application"] == "airflow-coordinator-k8s"
+                assert labels["charm_name"] == "airflow-coordinator-k8s"
+                assert labels["unit"] == "airflow-coordinator-k8s/0"
+                assert labels["service_name"] == "airflow-coordinator-k8s"
+                assert "juju_hook_name" in labels
+
+                # Verify _JujuTopologyLogFilter attaches juju_* + job='charm-logs',
+                # preserves custom record.labels, and prevents topology/job spoofing.
+                mock_emit.reset_mock()
+                logging.getLogger("test.preserve").info(
+                    "preserve-labels-check",
+                    extra={
+                        "labels": {
+                            "custom_label": "kept",
+                            "juju_application": "spoofed",
+                            "job": "spoofed",
+                        }
+                    },
+                )
+                preserved_records = [
+                    call.args[0]
+                    for call in mock_emit.call_args_list
+                    if call.args[0].getMessage() == "preserve-labels-check"
+                ]
+                assert len(preserved_records) == 1
+                built_labels = loki_handlers[0].emitter.build_labels(preserved_records[0])
+                assert built_labels["juju_model"] == state.model.name
+                assert built_labels["juju_model_uuid"] == state.model.uuid
+                assert built_labels["juju_application"] == "airflow-coordinator-k8s"
+                assert built_labels["juju_charm"] == "airflow-coordinator-k8s"
+                assert built_labels["juju_unit"] == "airflow-coordinator-k8s/0"
+                assert built_labels["job"] == "charm-logs"
+                assert built_labels["custom_label"] == "kept"
+
+                # Verify OWASP security events propagate through the root logger to LokiHandler
+                mock_emit.reset_mock()
+                security_events.emit_admin_action(
+                    appid="airflow.coordinator",
+                    target="airflow-coordinator-k8s",
+                    action="rotate_fernet_key",
+                    description="Test OWASP event",
+                    data={"test": True},
+                )
+                assert any(
+                    "rotate_fernet_key" in str(call.args[0].getMessage())
+                    for call in mock_emit.call_args_list
+                )
+
+                state_out = mgr.run()
+        finally:
+            root_logger.handlers[:] = before_handlers
+
+        assert state_out.unit_status == ops.ActiveStatus()
+        for relation in state_out.get_relations("airflow-coordinator"):
+            assert json.loads(relation.local_app_data["loki-endpoints"]) == [endpoint_url]
+
+        # Breaking the logging relation clears loki-endpoints on airflow-coordinator
+        state_for_broken = dataclasses.replace(state_out, containers=[workload_container])
+        logging_rel_after = state_for_broken.get_relation(logging_relation.id)
+        with context(context.on.relation_broken(logging_rel_after), state_for_broken) as mgr:
+            assert mgr.charm._loki_push_api_endpoints == []
+            state_broken = mgr.run()
+        finally_handlers = [
+            h for h in root_logger.handlers if isinstance(h, cosl.loki_logger.LokiHandler)
+        ]
+        assert not finally_handlers
+
+        for relation in state_broken.get_relations("airflow-coordinator"):
+            assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
