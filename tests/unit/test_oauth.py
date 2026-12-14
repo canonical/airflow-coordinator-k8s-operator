@@ -7,6 +7,7 @@ import ast
 import configparser
 import contextlib
 import dataclasses
+import json
 import sys
 import types
 import unittest.mock
@@ -17,7 +18,6 @@ import charms.hydra.v0.oauth as oauth
 import ops
 import ops.testing
 import pytest
-from jinja2 import Template
 
 import constants
 
@@ -93,7 +93,14 @@ def oauth_security_manager(context, state_with_oauth, mock_get_provider_info):
     return _security_manager_from_template(relation.local_app_data["webserver-config-template"])
 
 
-def _security_manager_from_template(template):
+def _render(template, client_secret=OAUTH_CLIENT_SECRET):
+    """Render the published template as a core charm would."""
+    return airflow_coordinator.render_webserver_config(
+        template, {"webserver_config__client_secret": client_secret}
+    )
+
+
+def _execute_webserver_config(template, client_secret=OAUTH_CLIENT_SECRET):
     class BaseSecurityManager:
         def get_oauth_user_info(self, provider, response):
             return {"provider": provider, "response": response}
@@ -106,16 +113,18 @@ def _security_manager_from_template(template):
     }
     namespace = {}
     with unittest.mock.patch.dict(sys.modules, modules):
-        rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
-        exec(compile(rendered, "webserver_config.py", "exec"), namespace)
-    manager = namespace["SECURITY_MANAGER_CLASS"]()
+        exec(compile(_render(template, client_secret), "webserver_config.py", "exec"), namespace)
+    return namespace
+
+
+def _security_manager_from_template(template):
+    manager = _execute_webserver_config(template)["SECURITY_MANAGER_CLASS"]()
     manager.oauth_remotes = {"hydra": unittest.mock.Mock()}
     return manager
 
 
 def _registration_settings(template):
-    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
-    module = ast.parse(rendered)
+    module = ast.parse(_render(template))
     return {
         node.targets[0].id: ast.literal_eval(node.value)
         for node in module.body
@@ -237,8 +246,9 @@ def test_hydra_userinfo_uses_provider_group_claim(
         iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME))
     )
     template = core_relation.local_app_data["webserver-config-template"]
-    rendered = Template(template).render(webserver_config__client_secret=OAUTH_CLIENT_SECRET)
-    assert '"last_name": data.get("family_name") or "",\n            "role_keys":' in rendered
+    assert '"last_name": data.get("family_name") or "",\n            "role_keys":' in _render(
+        template
+    )
     manager = _security_manager_from_template(template)
     claims = {"sub": "id", "groups": ["wrong"], claim_name: ["group1"]}
     manager.oauth_remotes["hydra"].userinfo.return_value = claims
@@ -246,6 +256,62 @@ def test_hydra_userinfo_uses_provider_group_claim(
 
     manager.oauth_remotes["hydra"].userinfo.return_value = {"sub": "id"}
     assert manager.get_oauth_user_info("hydra", {})["role_keys"] == []
+
+
+@pytest.mark.parametrize(
+    "client_secret",
+    [
+        'quo"te',
+        "single'quote",
+        "back\\slash\\n",
+        "trailing\\",
+        "{{ not_a_variable }}",
+        "{% raw %}{#",
+        "ünïcödé€",
+        "emoji 😀 and line\u2028separator",
+    ],
+)
+def test_webserver_config_values_survive_both_render_stages(
+    context, state_with_oauth, oauth_relation, client_secret
+):
+    client_id = "client-{{ id }}"
+    state = dataclasses.replace(
+        state_with_oauth,
+        config={
+            **state_with_oauth.config,
+            constants.IDP_GROUPS_FOR_ADMIN_CONFIG: '{{ admin }},{% raw %},{# note,a"b\\c',
+        },
+    )
+    provider_info = oauth.OauthProviderConfig.from_dict(
+        {
+            **oauth_relation.remote_app_data,
+            "client_id": client_id,
+            "client_secret": client_secret,
+        }
+    )
+    with unittest.mock.patch.object(
+        oauth.OAuthRequirer, "get_provider_info", return_value=provider_info
+    ):
+        state_out = context.run(context.on.start(), state)
+
+    assert state_out.unit_status == ops.ActiveStatus()
+    relation = next(iter(state_out.get_relations(constants.AIRFLOW_COORDINATOR_RELATION_NAME)))
+    secret = state_out.get_secret(id=relation.local_app_data["secret-sensitive-data"])
+    published = json.loads(secret.latest_content["sensitive-data"])
+    config = _execute_webserver_config(
+        relation.local_app_data["webserver-config-template"],
+        published["webserver_config__client_secret"],
+    )
+    remote_app = config["OAUTH_PROVIDERS"][0]["remote_app"]
+    assert remote_app["client_secret"] == client_secret
+    assert remote_app["client_id"] == client_id
+    assert config["AUTH_ROLES_MAPPING"] == {
+        "{{ admin }}": ["Admin"],
+        "{% raw %}": ["Admin"],
+        "{# note": ["Admin"],
+        'a"b\\c': ["Admin"],
+        "group3": ["User"],
+    }
 
 
 @pytest.mark.parametrize("old_claim", [None, "old_memberships"])
@@ -428,7 +494,7 @@ class TestOAuth:
         webserver_template = mock_set.call_args.kwargs.get("webserver_config_template")
 
         assert webserver_template is not None
-        assert "{{ webserver_config__client_secret }}" in webserver_template
+        assert "{{ webserver_config__client_secret | tojson }}" in webserver_template
         assert OAUTH_CLIENT_SECRET not in webserver_template
 
     def test_oauth_requests_exactly_the_registered_scope(
@@ -537,7 +603,7 @@ class TestOAuth:
         assert mock_set.called
         webserver_template = mock_set.call_args.kwargs.get("webserver_config_template")
         assert webserver_template is not None
-        module = ast.parse(webserver_template)
+        module = ast.parse(_render(webserver_template))
         roles_mapping = next(
             ast.literal_eval(node.value)
             for node in module.body
@@ -585,7 +651,7 @@ class TestOAuth:
         )
         webserver_template = mock_set.call_args.kwargs["webserver_config_template"]
         assert webserver_template is not None
-        module = ast.parse(webserver_template)
+        module = ast.parse(_render(webserver_template))
         providers_node = next(
             node.value
             for node in module.body

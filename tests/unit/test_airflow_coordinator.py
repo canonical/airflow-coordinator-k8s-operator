@@ -1438,6 +1438,15 @@ class TestAirflowCoordinatorCoreRequires:
     ):
         with (
             unittest.mock.patch("ops.Container.exists", return_value=disk_file_exists),
+            unittest.mock.patch.object(
+                ops.Container,
+                "list_files",
+                return_value=[
+                    unittest.mock.Mock(
+                        permissions=airflow_coordinator.WEBSERVER_CONFIG_PERMISSIONS
+                    )
+                ],
+            ),
             unittest.mock.patch.object(ops.Container, "pull", side_effect=[disk_content]),
             unittest.mock.patch.object(jinja2.Template, "render", side_effect=[relation_content]),
         ):
@@ -1473,8 +1482,92 @@ class TestAirflowCoordinatorCoreRequires:
                 manager.charm.requirer.write_webserver_config("/test/file", "ubuntu", "ubuntu")
 
                 mock_push.assert_called_once_with(
-                    "/test/file", "relation-content", user="ubuntu", group="ubuntu", make_dirs=True
+                    "/test/file",
+                    "relation-content",
+                    user="ubuntu",
+                    group="ubuntu",
+                    permissions=airflow_coordinator.WEBSERVER_CONFIG_PERMISSIONS,
+                    make_dirs=True,
                 )
+
+    def test_webserver_config_permissions_are_restricted(
+        self,
+        application_context,
+        application_state,
+        application_airflow_coordinator_relation,
+        application_workload_container,
+        tmp_path,
+    ):
+        config_file = tmp_path / "webserver_config.py"
+        config_file.write_text("test-webserver-config: s3cret")
+        config_file.chmod(0o644)
+        container = dataclasses.replace(
+            application_workload_container,
+            mounts={"airflow": ops.testing.Mount(location="/opt/airflow", source=tmp_path)},
+        )
+        state = dataclasses.replace(application_state, containers=[container])
+
+        with application_context(
+            application_context.on.relation_changed(application_airflow_coordinator_relation),
+            state,
+        ) as manager:
+            requirer = manager.charm.requirer
+            path = "/opt/airflow/webserver_config.py"
+            assert requirer.webserver_config_needs_update(path)
+            requirer.write_webserver_config(path, "ubuntu", "ubuntu")
+            assert not requirer.webserver_config_needs_update(path)
+
+        assert config_file.read_text() == "test-webserver-config: s3cret"
+        assert config_file.stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.parametrize(
+        "webserver_template",
+        ["test-webserver-config: {{ secret }}", "CLIENT_SECRET = {{ secret | tojson }}"],
+    )
+    def test_webserver_config_missing_render_value_is_not_written(
+        self,
+        application_context,
+        application_state,
+        application_airflow_coordinator_relation,
+        application_workload_container,
+        coordinator_relation_secret,
+        tmp_path,
+        webserver_template,
+    ):
+        secret_content = {"sensitive-data": json.dumps({"other": "value"})}
+        secret = dataclasses.replace(
+            coordinator_relation_secret,
+            tracked_content=secret_content,
+            latest_content=secret_content,
+        )
+        relation = dataclasses.replace(
+            application_airflow_coordinator_relation,
+            remote_app_data={
+                **application_airflow_coordinator_relation.remote_app_data,
+                "webserver-config-template": webserver_template,
+            },
+        )
+        container = dataclasses.replace(
+            application_workload_container,
+            mounts={"airflow": ops.testing.Mount(location="/opt/airflow", source=tmp_path)},
+        )
+        state = dataclasses.replace(
+            application_state, containers=[container], relations=[relation], secrets=[secret]
+        )
+
+        with application_context(
+            application_context.on.relation_changed(relation),
+            state,
+        ) as manager:
+            requirer = manager.charm.requirer
+            path = "/opt/airflow/webserver_config.py"
+            assert requirer.can_write_webserver_config
+            with pytest.raises(jinja2.UndefinedError, match="secret"):
+                requirer.webserver_config_needs_update(path)
+            with pytest.raises(jinja2.UndefinedError, match="secret"):
+                requirer.write_webserver_config(path, "ubuntu", "ubuntu")
+
+        assert not (tmp_path / "webserver_config.py").exists()
 
 
 class TestAirflowCoordinatorProvides:

@@ -3,6 +3,7 @@
 
 """Webserver config generation for Airflow Coordinator OAuth integration."""
 
+import json
 import logging
 import pathlib
 
@@ -28,6 +29,15 @@ VALID_IDP_DEFAULT_ROLES = frozenset(_ROLE_DISPLAY_NAMES.values()) - {_ROLE_DISPL
 
 class WebserverConfigError(Exception):
     """Raised when webserver_config.py cannot be rendered."""
+
+
+def _python_literal(value: str | list[str]) -> str:
+    """Return a Python literal for a string or list of strings.
+
+    Braces are escaped so the literal stays inert when core charms render the
+    template a second time; every Jinja delimiter starts with ``{``.
+    """
+    return json.dumps(value, ensure_ascii=False).replace("{", "\\u007b").replace("}", "\\u007d")
 
 
 def _build_roles_mapping(idp_group_config: dict[str, str]) -> dict[str, list[str]]:
@@ -81,9 +91,9 @@ class WebserverConfigGenerator:
         """Render the webserver config Jinja2 template with non-sensitive values baked in.
 
         Returns a Python source string that still contains the Jinja2 placeholder
-        ``{{ webserver_config__client_secret }}`` for the OAuth client secret.
-        This template is distributed to core charms via the coordinator relation
-        and rendered downstream with the actual secret value.
+        ``{{ webserver_config__client_secret | tojson }}`` for the OAuth client secret.
+        All other values are rendered as brace-escaped literals, so only that
+        placeholder is substituted when core charms render the template again.
 
         Returns None when OAuth is not active.
         """
@@ -124,12 +134,13 @@ class WebserverConfigGenerator:
         try:
             templates_dir = pathlib.Path(__file__).parent / "templates"
             env = Environment(loader=FileSystemLoader(str(templates_dir)), autoescape=False)
+            env.filters["python_literal"] = _python_literal
             template = env.get_template("webserver_config.py.j2")
             return template.render(
                 client_id=provider_info.client_id,
-                # client_secret stays as a Jinja2 placeholder so that downstream
-                # charms render it with the actual secret from sensitive_data.
-                webserver_config__client_secret="{{ webserver_config__client_secret }}",
+                # Core charms render the client secret from sensitive_data as a
+                # Python string literal.
+                webserver_config__client_secret="{{ webserver_config__client_secret | tojson }}",
                 api_base_url=provider_info.issuer_url,
                 scope=constants.OAUTH_SCOPE,
                 token_endpoint=provider_info.token_endpoint,
