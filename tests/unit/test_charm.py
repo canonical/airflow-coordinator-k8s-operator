@@ -2836,16 +2836,40 @@ class TestCharmLogging:
         for relation in state_out.get_relations("airflow-coordinator"):
             assert json.loads(relation.local_app_data["loki-endpoints"]) == [endpoint_url]
 
-        # Breaking the logging relation clears loki-endpoints on airflow-coordinator
-        state_for_broken = dataclasses.replace(state_out, containers=[workload_container])
-        logging_rel_after = state_for_broken.get_relation(logging_relation.id)
-        with context(context.on.relation_broken(logging_rel_after), state_for_broken) as mgr:
-            assert mgr.charm._loki_push_api_endpoints == []
-            state_broken = mgr.run()
-        finally_handlers = [
-            h for h in root_logger.handlers if isinstance(h, cosl.loki_logger.LokiHandler)
-        ]
-        assert not finally_handlers
+        # Re-running hooks in the same process does not duplicate LokiHandler,
+        # and breaking the logging relation self-cleans the Airflow-owned handler
+        # without touching unrelated LokiHandlers.
+        unrelated_loki = cosl.loki_logger.LokiHandler(url="http://unrelated:3100/loki/api/v1/push")
+        root_logger.addHandler(unrelated_loki)
+        try:
+            with context(context.on.relation_changed(logging_relation), state_with_logging):
+                pass
+            with context(
+                context.on.update_status(),
+                dataclasses.replace(state_out, containers=[workload_container]),
+            ):
+                airflow_handlers = [
+                    h
+                    for h in root_logger.handlers
+                    if getattr(h, "_airflow_charm_logging_handler", False)
+                ]
+                assert len(airflow_handlers) == 1
+
+            state_for_broken = dataclasses.replace(state_out, containers=[workload_container])
+            logging_rel_after = state_for_broken.get_relation(logging_relation.id)
+            with context(context.on.relation_broken(logging_rel_after), state_for_broken) as mgr:
+                assert mgr.charm._loki_push_api_endpoints == []
+                state_broken = mgr.run()
+            assert [
+                h
+                for h in root_logger.handlers
+                if getattr(h, "_airflow_charm_logging_handler", False)
+            ] == []
+            assert unrelated_loki in root_logger.handlers
+        finally:
+            root_logger.removeHandler(unrelated_loki)
+            unrelated_loki.close()
+            root_logger.handlers[:] = before_handlers
 
         for relation in state_broken.get_relations("airflow-coordinator"):
             assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []

@@ -1181,18 +1181,12 @@ def test_logging_integration(juju: jubilant.Juju):
     """Verify coordinator charm logs & OWASP JSON events reach Loki and stop on removal."""
     import time
 
-    juju.deploy("loki-k8s", app="loki", channel="2/stable", trust=True)
+    juju.deploy("loki-k8s", app="loki", channel="3.7/stable", trust=True)
     juju.deploy("opentelemetry-collector-k8s", app="otelcol", channel="0.130/stable", trust=True)
+    juju.integrate("otelcol:send-loki-logs", "loki:logging")
+    juju.integrate("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
 
     try:
-        juju.wait(
-            lambda status: (
-                jubilant.all_active(status, "otelcol", "loki")
-                and jubilant.all_agents_idle(status, "otelcol", "loki")
-            ),
-        )
-        juju.integrate("otelcol:send-loki-logs", "loki:logging")
-        juju.integrate("airflow-coordinator-k8s:logging", "otelcol:receive-loki-logs")
         juju.wait(
             lambda status: (
                 jubilant.all_active(status, "airflow-coordinator-k8s", "otelcol", "loki")
