@@ -95,9 +95,12 @@ executor pod spec into the pebble workload container
 9. `can_write_webserver_config`: all prerequisites to be able to render and
 write the webserver config file
 10. `webserver_config_needs_update(filepath)`: if the webserver config file in
-the relation has drifted from the contents of file on the workload container
+the relation has drifted from the contents or restricted permissions of the
+file on the workload container
 11. `write_webserver_config(filepath, user, group)`: write the webserver config
-file contents to the workload container
+file contents to the workload container, readable only by its owner. Both
+methods raise `jinja2.UndefinedError` if the template references a missing
+sensitive value.
 
 `AirflowCoordinatorCoreRequires` will invoke the provided `callback` when:
 - the coordinator charm shares validation failures for all related core charms
@@ -163,6 +166,7 @@ import typing
 
 import charms.data_platform_libs.v1.data_interfaces as data_interfaces
 import jinja2
+import jinja2.meta
 import ops
 import pydantic
 import typing_extensions
@@ -175,10 +179,34 @@ LIBAPI = 0
 
 # Increment this PATCH version before using `charmcraft publish-lib` or reset
 # to 0 if you are raising the major API version
-LIBPATCH = 13
+LIBPATCH = 14
+
+# The rendered webserver config contains the OAuth client secret.
+WEBSERVER_CONFIG_PERMISSIONS = 0o600
 
 
 logger = logging.getLogger(__name__)
+
+
+def render_webserver_config(template: str, sensitive_data: dict[str, str]) -> str:
+    """Render the webserver config template with its sensitive values.
+
+    Raises:
+        jinja2.UndefinedError: If the template references a value missing from sensitive_data.
+    """
+    environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    # Keep non-ASCII characters literal; escaped astral characters would become
+    # surrogate pairs in the generated Python source.
+    environment.policies["json.dumps_kwargs"] = {"sort_keys": True, "ensure_ascii": False}
+    # Filters such as tojson can bypass StrictUndefined, so check names up front.
+    missing = jinja2.meta.find_undeclared_variables(environment.parse(template)) - set(
+        sensitive_data
+    )
+    if missing:
+        raise jinja2.UndefinedError(
+            f"Missing webserver config values: {', '.join(sorted(missing))}"
+        )
+    return environment.from_string(template).render(**sensitive_data)
 
 
 def write_airflow_config(
@@ -1096,26 +1124,43 @@ class AirflowCoordinatorCoreRequires(AirflowCoordinatorRequires):
         """Render the webserver_config.py."""
         provider_content = self._requirer_handler.provider_content
 
-        return jinja2.Template(provider_content.webserver_config_template).render(
-            **json.loads(provider_content.sensitive_data)
+        return render_webserver_config(
+            provider_content.webserver_config_template,
+            json.loads(provider_content.sensitive_data),
         )
 
     def webserver_config_needs_update(self, filepath: str) -> bool:
         """Check if webserver config file needs to be updated on workload container.
 
-        Return True if the rendered webserver config differs from the file on disk; False otherwise
-        """
-        if self._workload_container.exists(filepath):
-            on_disk = self._workload_container.pull(filepath).read()
-        else:
-            on_disk = None
+        Return True if the rendered webserver config differs from the file on disk, or the
+        file permissions are not restricted; False otherwise.
 
-        return on_disk != self._webserver_config_from_relation
+        Raises:
+            jinja2.UndefinedError: If a value required by the template is missing.
+        """
+        rendered = self._webserver_config_from_relation
+        if not self._workload_container.exists(filepath):
+            return rendered is not None
+
+        file_info = self._workload_container.list_files(filepath)[0]
+        if file_info.permissions != WEBSERVER_CONFIG_PERMISSIONS:
+            return True
+
+        return self._workload_container.pull(filepath).read() != rendered
 
     def write_webserver_config(self, filepath: str, user: str, group: str) -> None:
-        """Render and write webserver_config.py in the workload container."""
+        """Render and write webserver_config.py in the workload container.
+
+        Raises:
+            jinja2.UndefinedError: If a value required by the template is missing.
+        """
         self._workload_container.push(
-            filepath, self._webserver_config_from_relation, user=user, group=group, make_dirs=True
+            filepath,
+            self._webserver_config_from_relation,
+            user=user,
+            group=group,
+            permissions=WEBSERVER_CONFIG_PERMISSIONS,
+            make_dirs=True,
         )
 
     @property
