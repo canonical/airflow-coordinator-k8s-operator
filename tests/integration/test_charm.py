@@ -1190,10 +1190,13 @@ def test_logging_integration(juju: jubilant.Juju):
         juju.wait(
             lambda status: (
                 jubilant.all_active(status, "airflow-coordinator-k8s", "otelcol", "loki")
-                and jubilant.all_agents_idle(status, "airflow-coordinator-k8s", "otelcol", "loki")
+                and jubilant.all_agents_idle(status, "otelcol")
                 and "logging" in status.apps["airflow-coordinator-k8s"].relations
+                and "send-loki-logs" in status.apps["otelcol"].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
         )
 
         # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
@@ -1216,6 +1219,8 @@ def test_logging_integration(juju: jubilant.Juju):
         juju.wait(
             lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
         )
 
         # Poll Loki for charm logs and intact OWASP JSON event structure.
@@ -1254,6 +1259,8 @@ def test_logging_integration(juju: jubilant.Juju):
                 and "logging" not in status.apps["airflow-coordinator-k8s"].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
         )
 
         core_info_after = json.loads(
@@ -1274,6 +1281,8 @@ def test_logging_integration(juju: jubilant.Juju):
         juju.wait(
             lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
         )
         time.sleep(15)
         assert _query_loki_streams(juju, logql, after_remove_ns) == []
@@ -1288,12 +1297,16 @@ def test_logging_integration(juju: jubilant.Juju):
                 and "logging" in status.apps["airflow-coordinator-k8s"].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
         )
         assert len(_poll_loki_endpoints_from_core(juju)) == 1
         juju.config("airflow-coordinator-k8s", {"enable_user_registration": "true"})
         juju.wait(
             lambda status: jubilant.all_agents_idle(status, "airflow-coordinator-k8s"),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
         )
         readd_found = False
         for _ in range(18):
