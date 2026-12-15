@@ -1936,7 +1936,7 @@ def test_base_url_uses_ingress_url_when_available(
         config_template = relation.local_app_data.get("config-template", "")
         assert "base_url = https://airflow.example.com\n" in config_template
         assert "https://airflow.example.com/" not in config_template
-        assert "http://test-host:test-port" not in config_template
+        assert "base_url = http://test-host:test-port" not in config_template
 
 
 def test_base_url_prefers_ingress_url_over_ingress_path(
@@ -1967,7 +1967,7 @@ def test_base_url_prefers_ingress_url_over_ingress_path(
     for relation in state_out.get_relations("airflow-coordinator"):
         config_template = relation.local_app_data.get("config-template", "")
         assert "base_url = https://airflow.example.com\n" in config_template
-        assert "test-airflow-api-server-k8s" not in config_template
+        assert "base_url = http://test-host:test-port" not in config_template
 
 
 def test_base_url_falls_back_after_ingress_url_removed(
@@ -2018,6 +2018,68 @@ def test_base_url_falls_back_after_ingress_url_removed(
         config_template = relation.local_app_data.get("config-template", "")
         assert "base_url = http://test-host:test-port\n" in config_template
         assert "airflow.example.com" not in config_template
+
+
+@pytest.mark.parametrize(
+    ("ingress_data", "expected_base_url", "expected_execution_url"),
+    [
+        pytest.param(
+            {},
+            "http://test-host:test-port",
+            "http://test-host:test-port/execution/",
+            id="no_ingress",
+        ),
+        pytest.param(
+            {"ingress_path": "model-api"},
+            "http://test-host:test-port/model-api",
+            "http://test-host:test-port/model-api/execution/",
+            id="ingress_path",
+        ),
+        pytest.param(
+            {"ingress_url": "https://airflow.example.com/"},
+            "https://airflow.example.com",
+            "http://test-host:test-port/execution/",
+            id="ingress_url_subdomain",
+        ),
+        pytest.param(
+            {"ingress_path": "model-api", "ingress_url": "https://10.0.0.1/model-api/"},
+            "https://10.0.0.1/model-api",
+            "http://test-host:test-port/model-api/execution/",
+            id="ingress_url_and_path",
+        ),
+    ],
+)
+def test_execution_api_server_url_uses_internal_address(
+    context,
+    state,
+    all_required_relations,
+    airflow_api_server_requires_relation,
+    mock_command_executor,
+    ingress_data,
+    expected_base_url,
+    expected_execution_url,
+):
+    """Task workers reach the execution API in-cluster, never through the external ingress.
+
+    The external ingress certificate may not be trusted by task processes or pods, so only
+    [api] base_url follows the ingress; the execution API URL uses the internal service.
+    """
+    relation = dataclasses.replace(
+        airflow_api_server_requires_relation,
+        remote_app_data={"host": "test-host", "port": "test-port", **ingress_data},
+    )
+    all_required_relations.remove(airflow_api_server_requires_relation)
+    all_required_relations.append(relation)
+    state = dataclasses.replace(state, relations=all_required_relations)
+
+    state_out = context.run(context.on.start(), state)
+    assert state_out.unit_status == ops.ActiveStatus()
+
+    for core_relation in state_out.get_relations("airflow-coordinator"):
+        parsed = configparser.RawConfigParser()
+        parsed.read_string(core_relation.local_app_data["config-template"])
+        assert parsed.get("api", "base_url") == expected_base_url
+        assert parsed.get("core", "execution_api_server_url") == expected_execution_url
 
 
 class TestPebbleLayer:
