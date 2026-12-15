@@ -18,8 +18,7 @@ class HydraSecurityManager(FabAirflowSecurityManagerOverride):
             "email": data.get("email") or "",
             "first_name": data.get("given_name") or "",
             "last_name": data.get("family_name") or "",
-{#- Escape braces because core charms render this template a second time. #}
-            "role_keys": data.get({{ groups_claim | tojson | replace("{", "\\u007b") | replace("}", "\\u007d") }}) or [],
+            "role_keys": data.get({{ groups_claim | python_literal }}) or [],
         }
 
 
@@ -31,10 +30,14 @@ AUTH_ROLES_SYNC_AT_LOGIN = True
 
 # Enable user registration in addition to authentication with OAuth
 AUTH_USER_REGISTRATION = {{ enable_user_registration }}
-AUTH_USER_REGISTRATION_ROLE = {{ idp_default_role | tojson }}
+AUTH_USER_REGISTRATION_ROLE = {{ idp_default_role | python_literal }}
 
 # Mapping of groups in external IdP to predefined Airflow roles
-AUTH_ROLES_MAPPING = {{ auth_roles_mapping | tojson }}
+AUTH_ROLES_MAPPING = {
+{%- for group, roles in auth_roles_mapping.items() %}
+    {{ group | python_literal }}: {{ roles | python_literal }},
+{%- endfor %}
+}
 
 # Hydra OAuth Provider Configuration
 OAUTH_PROVIDERS = [
@@ -43,16 +46,16 @@ OAUTH_PROVIDERS = [
         "icon": "fa-key",
         "token_key": "access_token",
         "remote_app": {
-            "client_id": {{ client_id | tojson }},
-            "client_secret": "{{ webserver_config__client_secret }}",
-            "api_base_url": {{ api_base_url | tojson }},
+            "client_id": {{ client_id | python_literal }},
+            "client_secret": {{ webserver_config__client_secret }},
+            "api_base_url": {{ api_base_url | python_literal }},
             "client_kwargs": {
-                "scope": {{ scope | tojson }},
+                "scope": {{ scope | python_literal }},
             },
-            "access_token_url": {{ token_endpoint | tojson }},
-            "authorize_url": {{ authorization_endpoint | tojson }},
-            "jwks_uri": {{ jwks_endpoint | tojson }},
-            "userinfo_endpoint": {{ userinfo_endpoint | tojson }},
+            "access_token_url": {{ token_endpoint | python_literal }},
+            "authorize_url": {{ authorization_endpoint | python_literal }},
+            "jwks_uri": {{ jwks_endpoint | python_literal }},
+            "userinfo_endpoint": {{ userinfo_endpoint | python_literal }},
         },
     }
 ]
