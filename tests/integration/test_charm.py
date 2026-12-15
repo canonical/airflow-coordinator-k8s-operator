@@ -1154,6 +1154,23 @@ def _query_loki_streams(
     return payload.get("data", {}).get("result", [])
 
 
+def _wait_for_loki_ready(juju: jubilant.Juju, loki_unit: str = "loki/0") -> None:
+    """Wait until Loki's ingester ring is ready to accept pushes (HTTP 200)."""
+    import time
+
+    for _ in range(24):
+        try:
+            status_code = juju.ssh(
+                loki_unit, "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready"
+            ).strip()
+        except jubilant.CLIError:
+            status_code = ""
+        if status_code == "200":
+            return
+        time.sleep(5)
+    raise AssertionError("Loki did not become ready to ingest logs")
+
+
 def _poll_loki_endpoints_from_core(juju: jubilant.Juju, timeout_attempts: int = 12) -> list[str]:
     """Poll airflow-api-server-mock/0's airflow-coordinator databag for loki-endpoints."""
     import time
@@ -1200,15 +1217,7 @@ def test_logging_integration(juju: jubilant.Juju):
         )
 
         # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
-        for _ in range(24):
-            status_code = juju.ssh(
-                "loki/0", "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready"
-            ).strip()
-            if status_code == "200":
-                break
-            time.sleep(5)
-        else:
-            raise AssertionError("Loki did not become ready to ingest logs")
+        _wait_for_loki_ready(juju)
 
         # Verify loki-endpoints is propagated to the airflow-coordinator relation databag.
         assert len(_poll_loki_endpoints_from_core(juju)) == 1
