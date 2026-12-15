@@ -28,18 +28,8 @@ class AirflowConfigGenerator:
         self._charm = charm
 
     @property
-    def _api_server_base_url(self) -> str:
-        """Return the API server base URL.
-
-        Prefers the ingress_url when available (full URL from ingress provider).
-        Falls back to constructing from host+port when not behind an ingress.
-        """
-        ingress_url = self._charm._api_server_requires.api_server_ingress_url
-        if ingress_url:
-            # Strip any trailing slash: Traefik always appends one in subdomain
-            # mode, and this value arrives verbatim over the relation databag.
-            return ingress_url.rstrip("/")
-
+    def _api_server_internal_url(self) -> str:
+        """Return the API server's in-cluster URL, including any ingress path prefix."""
         host = self._charm._api_server_requires.api_server_host
         port = self._charm._api_server_requires.api_server_port
         ingress_path = self._charm._api_server_requires.api_server_ingress_path
@@ -47,6 +37,21 @@ class AirflowConfigGenerator:
         if ingress_path:
             return f"{base}/{ingress_path}"
         return base
+
+    @property
+    def _api_server_base_url(self) -> str:
+        """Return the API server base URL.
+
+        Prefers the ingress_url when available (full URL from ingress provider).
+        Falls back to the internal URL when not behind an ingress.
+        """
+        ingress_url = self._charm._api_server_requires.api_server_ingress_url
+        if ingress_url:
+            # Strip any trailing slash: Traefik always appends one in subdomain
+            # mode, and this value arrives verbatim over the relation databag.
+            return ingress_url.rstrip("/")
+
+        return self._api_server_internal_url
 
     @property
     def config_template(self) -> str:
@@ -131,6 +136,11 @@ class AirflowConfigGenerator:
             "api": {
                 "base_url": self._api_server_base_url,
                 "port": str(self._charm._api_server_requires.api_server_port),
+            },
+            # Airflow otherwise derives this from base_url, which may be the external
+            # ingress whose certificate task processes and pods do not trust.
+            "core": {
+                "execution_api_server_url": f"{self._api_server_internal_url}/execution/",
             },
         }
 
