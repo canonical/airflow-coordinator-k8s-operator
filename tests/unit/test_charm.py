@@ -2085,6 +2085,53 @@ def test_execution_api_server_url_uses_internal_address(
         assert parsed.get("core", "execution_api_server_url") == expected_execution_url
 
 
+@pytest.mark.parametrize(
+    "ingress_data",
+    [
+        pytest.param({"ingress_path": "model-api"}, id="ingress_path"),
+        pytest.param(
+            {"ingress_path": "model-api", "ingress_url": "https://10.0.0.1/model-api/"},
+            id="ingress_url_and_path",
+        ),
+    ],
+)
+def test_execution_api_server_url_drops_path_after_ingress_removed(
+    context,
+    state,
+    all_required_relations,
+    airflow_api_server_requires_relation,
+    mock_command_executor,
+    ingress_data,
+):
+    """Removing path-based ingress drops the path prefix from the execution API URL."""
+
+    def run_with(remote_app_data):
+        relation = dataclasses.replace(
+            airflow_api_server_requires_relation, remote_app_data=remote_app_data
+        )
+        relations = [
+            relation if r is airflow_api_server_requires_relation else r
+            for r in all_required_relations
+        ]
+        state_out = context.run(
+            context.on.start(), dataclasses.replace(state, relations=relations)
+        )
+        assert state_out.unit_status == ops.ActiveStatus()
+        urls = set()
+        for core_relation in state_out.get_relations("airflow-coordinator"):
+            parsed = configparser.RawConfigParser()
+            parsed.read_string(core_relation.local_app_data["config-template"])
+            urls.add(parsed.get("core", "execution_api_server_url"))
+        assert len(urls) == 1
+        return urls.pop()
+
+    internal = {"host": "test-host", "port": "test-port"}
+    assert run_with({**internal, **ingress_data}) == (
+        "http://test-host:test-port/model-api/execution/"
+    )
+    assert run_with(internal) == "http://test-host:test-port/execution/"
+
+
 class TestPebbleLayer:
     def test_pebble_layer_structure(
         self, context, state, mock_command_executor, workload_container
