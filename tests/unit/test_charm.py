@@ -9,6 +9,7 @@ import dataclasses
 import io
 import json
 import logging
+import re
 import unittest.mock
 
 import charms.airflow_coordinator_k8s.v0.airflow_coordinator as airflow_coordinator
@@ -23,10 +24,12 @@ from conftest import (
     MOCK_KUBERNETES_EXECUTOR_CONFIG,
     MOCK_KUBERNETES_EXECUTOR_POD_SPEC,
     S3_INTEGRATOR_DATA,
+    TEST_MODEL,
 )
 
 import command_executor
 import constants
+import database_name
 import security_events
 from charm import AirflowCoordinatorK8SOperatorCharm
 from connection_manager import S3ConnectionInfo
@@ -2873,3 +2876,105 @@ class TestCharmLogging:
 
         for relation in state_broken.get_relations("airflow-coordinator"):
             assert json.loads(relation.local_app_data.get("loki-endpoints", "[]")) == []
+
+
+LEGACY_DATABASE_NAME = "airflow_coordinator_k8s_00000000_0000_4000_8000_000000000001"
+VALID_POSTGRES_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+@pytest.mark.parametrize(
+    "app_name",
+    ["airflow-coordinator-k8s", "airflow-coordinator", "a" * 63, "9-Airflow.Coordinator"],
+)
+def test_generated_database_name_is_valid(app_name):
+    name = database_name.generate_database_name(app_name, TEST_MODEL.uuid)
+
+    assert len(name) <= 49
+    assert VALID_POSTGRES_IDENTIFIER.match(name)
+    assert name not in {"databases", "postgres", "template0", "template1"}
+
+
+def test_generated_database_name_is_deterministic_and_unique():
+    uuid_a = "00000000-0000-4000-8000-000000000001"
+    uuid_b = "00000000-0000-4000-8000-000000000002"
+    app = "airflow-coordinator-k8s"
+
+    assert database_name.generate_database_name(
+        app, uuid_a
+    ) == database_name.generate_database_name(app, uuid_a)
+    assert database_name.generate_database_name(
+        app, uuid_a
+    ) != database_name.generate_database_name(app, uuid_b)
+    # Long names sharing the truncated prefix must still differ.
+    assert database_name.generate_database_name(
+        "a" * 60 + "x", uuid_a
+    ) != database_name.generate_database_name("a" * 60 + "y", uuid_a)
+
+
+def test_generated_database_name_keeps_legacy_name_when_valid():
+    assert (
+        database_name.generate_database_name("airflow", TEST_MODEL.uuid)
+        == "airflow_00000000_0000_4000_8000_000000000001"
+    )
+
+
+def test_postgres_relation_created_requests_valid_database_name(context, peer_relation):
+    postgres_relation = ops.testing.Relation(constants.POSTGRES_RELATION_NAME)
+    state = ops.testing.State(
+        leader=True, model=TEST_MODEL, relations=[postgres_relation, peer_relation]
+    )
+
+    state_out = context.run(context.on.relation_created(postgres_relation), state)
+
+    requested = state_out.get_relation(postgres_relation.id).local_app_data["database"]
+    assert len(requested) <= 49
+    assert requested == database_name.generate_database_name(
+        "airflow-coordinator-k8s", TEST_MODEL.uuid
+    )
+
+
+def test_database_name_pinned_in_peer_databag(context, state, peer_relation):
+    state_out = context.run(context.on.config_changed(), state)
+
+    pinned = state_out.get_relation(peer_relation.id).local_app_data[
+        constants.POSTGRES_DATABASE_NAME_KEY
+    ]
+    assert pinned == database_name.generate_database_name(
+        "airflow-coordinator-k8s", TEST_MODEL.uuid
+    )
+
+
+def test_upgrade_keeps_legacy_database_name(
+    context, state, all_required_relations, postgres_relation, peer_relation
+):
+    """An existing relation requesting the legacy name keeps that name after upgrade."""
+    legacy_postgres_relation = dataclasses.replace(
+        postgres_relation, local_app_data={"database": LEGACY_DATABASE_NAME}
+    )
+    all_required_relations.remove(postgres_relation)
+    all_required_relations.append(legacy_postgres_relation)
+    state = dataclasses.replace(state, relations=all_required_relations)
+
+    state_out = context.run(context.on.config_changed(), state)
+
+    peer_data = state_out.get_relation(peer_relation.id).local_app_data
+    assert peer_data[constants.POSTGRES_DATABASE_NAME_KEY] == LEGACY_DATABASE_NAME
+
+
+def test_recreated_postgres_relation_requests_pinned_database_name(context):
+    """Re-integrating postgres must request the pinned database, not a new empty one."""
+    peer_relation = ops.testing.PeerRelation(
+        constants.PEER_RELATION_NAME,
+        local_app_data={constants.POSTGRES_DATABASE_NAME_KEY: LEGACY_DATABASE_NAME},
+    )
+    postgres_relation = ops.testing.Relation(constants.POSTGRES_RELATION_NAME)
+    state = ops.testing.State(
+        leader=True, model=TEST_MODEL, relations=[postgres_relation, peer_relation]
+    )
+
+    state_out = context.run(context.on.relation_created(postgres_relation), state)
+
+    assert (
+        state_out.get_relation(postgres_relation.id).local_app_data["database"]
+        == LEGACY_DATABASE_NAME
+    )

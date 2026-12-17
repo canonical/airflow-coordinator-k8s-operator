@@ -36,6 +36,7 @@ import command_executor
 import config_generator
 import connection_manager
 import constants
+import database_name
 import security_events
 import webserver_config_generator
 
@@ -214,7 +215,7 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
         self._database_requires = data_interfaces_v0.DatabaseRequires(
             self,
             constants.POSTGRES_RELATION_NAME,
-            database_name=f"{self.app.name}_{self.model.uuid}".replace("-", "_")[:63],
+            database_name=self._postgres_database_name,
         )
         self._config_provider = airflow_coordinator.AirflowCoordinatorProvides(
             self,
@@ -380,6 +381,45 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
     def _peer_application_data(self) -> ops.RelationDataContent:
         """Return the application databag of the peer relation."""
         return self._peer_relation.data[self.app]
+
+    @functools.cached_property
+    def _postgres_database_name(self) -> str:
+        """Return the PostgreSQL database name to request.
+
+        DatabaseRequires only sends the requested name on ``relation-created``, so a
+        changed name would only take effect when the postgres relation is recreated,
+        and would then silently point Airflow at a new, empty database. To keep the
+        existing database, the name is resolved in this order:
+
+        1. the name pinned in the peer application databag;
+        2. the name already requested on an existing postgres relation, which covers
+           upgrades from revisions that did not pin it (possibly a legacy name longer
+           than the PostgreSQL 16 limit, which PostgreSQL 14 accepted);
+        3. a freshly generated name.
+        """
+        peer_relation = self.model.get_relation(constants.PEER_RELATION_NAME)
+        if peer_relation:
+            stored = peer_relation.data[self.app].get(constants.POSTGRES_DATABASE_NAME_KEY)
+            if stored:
+                return stored
+
+        # Only the leader may read its own application databag.
+        if self.unit.is_leader():
+            for relation in self.model.relations[constants.POSTGRES_RELATION_NAME]:
+                requested = relation.data[self.app].get("database")
+                if requested:
+                    return requested
+
+        return database_name.generate_database_name(self.app.name, self.model.uuid)
+
+    def _pin_postgres_database_name(self) -> None:
+        """Persist the requested database name in the peer application databag."""
+        peer_relation = self.model.get_relation(constants.PEER_RELATION_NAME)
+        if not peer_relation:
+            return
+        peer_data = peer_relation.data[self.app]
+        if not peer_data.get(constants.POSTGRES_DATABASE_NAME_KEY):
+            peer_data[constants.POSTGRES_DATABASE_NAME_KEY] = self._postgres_database_name
 
     def _generate_keys_secret_content(self) -> dict[str, str]:
         """Generate the content for the airflow keys secret."""
@@ -1290,6 +1330,7 @@ class AirflowCoordinatorK8SOperatorCharm(ops.CharmBase):
             return
 
         try:
+            self._pin_postgres_database_name()
             self._otlp_requirer.publish()
             self._perform_checks()
             self._ensure_airflow_keys_generated()
