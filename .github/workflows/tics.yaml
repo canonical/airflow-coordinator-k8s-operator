@@ -1,0 +1,57 @@
+name: TiCS
+
+on:
+  push:
+    branches: ['track/*']
+  schedule:
+    # Roughly biweekly (1st and 15th of each month); schedules run on the default branch.
+    - cron: '0 7 1,15 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  qserver:
+    if: >-
+      github.repository == 'canonical/airflow-coordinator-k8s-operator' &&
+      startsWith(github.ref, 'refs/heads/track/')
+    runs-on: [self-hosted, reactive, amd64, tiobe, noble]
+    permissions:
+      contents: read
+    concurrency:
+      group: tics-qserver-${{ github.ref }}
+      cancel-in-progress: false
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Prepare analysis environment
+        run: |
+          python -m pip install uv==0.13.8
+          venv=$(mktemp -d "${RUNNER_TEMP:?}/tics-venv.XXXXXXXX")
+          UV_PROJECT_ENVIRONMENT="$venv" uv sync --locked --python 3.12 --group unit --group integration
+          uv pip install --python "$venv/bin/python" pylint==3.3.9 flake8==7.5.0 'psycopg[binary]'
+          echo "$venv/bin" >> "$GITHUB_PATH"
+          echo "PYTHONPATH=$PWD:$PWD/lib:$PWD/src" >> "$GITHUB_ENV"
+
+      - name: Run unit tests and generate coverage
+        run: |
+          coverage run --source=src,lib/charms/airflow_coordinator_k8s --module pytest tests/unit
+          mkdir -p reports/coverage
+          coverage xml -o reports/coverage/coverage.xml
+          test -s reports/coverage/coverage.xml
+
+      - name: Analyze project
+        uses: tiobe/tics-github-action@a53037a6bb9f71b6a97cdeb0ac41632266804b9e # v3.8.0
+        with:
+          mode: qserver
+          project: airflow-coordinator-k8s-operator
+          viewerUrl: https://canonical.tiobe.com/tiobeweb/TICS/api/cfg?name=default
+          ticsAuthToken: ${{ secrets.TICSAUTHTOKEN }}
+          installTics: true
