@@ -2,7 +2,11 @@ name: TiCS
 
 on:
   push:
-    branches: [track/3.1]
+    branches: ['track/*']
+  schedule:
+    # Roughly biweekly (1st and 15th of each month); schedules run on the default branch.
+    - cron: '0 7 1,15 * *'
+  workflow_dispatch:
 
 permissions: {}
 
@@ -10,21 +14,16 @@ jobs:
   qserver:
     if: >-
       github.repository == 'canonical/airflow-coordinator-k8s-operator' &&
-      github.ref_name == github.event.repository.default_branch &&
-      github.ref == 'refs/heads/track/3.1'
-    # Before merge: approve hosted-runner access to the Viewer and analyzer downloads.
-    # Protect the tics environment with required reviewers and a track/3.1 branch rule;
-    # store TICSAUTHTOKEN only there, scoped to this project's QServer analysis.
-    runs-on: ubuntu-24.04
-    environment: tics
+      startsWith(github.ref, 'refs/heads/track/')
+    runs-on: [self-hosted, reactive, amd64, tiobe, noble]
     permissions:
       contents: read
     concurrency:
-      group: tics-qserver-airflow-coordinator-k8s-operator
+      group: tics-qserver-${{ github.ref }}
       cancel-in-progress: false
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
@@ -49,7 +48,7 @@ jobs:
           test -s reports/coverage/coverage.xml
 
       - name: Analyze project
-        uses: tiobe/tics-github-action@a53037a6bb9f71b6a97cdeb0ac41632266804b9e
+        uses: tiobe/tics-github-action@a53037a6bb9f71b6a97cdeb0ac41632266804b9e # v3.8.0
         with:
           mode: qserver
           project: airflow-coordinator-k8s-operator
