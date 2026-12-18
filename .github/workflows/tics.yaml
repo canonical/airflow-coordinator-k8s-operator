@@ -7,6 +7,8 @@ on:
     # Roughly biweekly (1st and 15th of each month); schedules run on the default branch.
     - cron: '0 7 1,15 * *'
   workflow_dispatch:
+  # TEMP: test TiCS on the ci/tics PR; remove before merge.
+  pull_request:
 
 permissions: {}
 
@@ -14,7 +16,8 @@ jobs:
   qserver:
     if: >-
       github.repository == 'canonical/airflow-coordinator-k8s-operator' &&
-      startsWith(github.ref, 'refs/heads/track/')
+      (startsWith(github.ref, 'refs/heads/track/') ||
+       (github.event_name == 'pull_request' && github.head_ref == 'ci/tics'))
     runs-on: [self-hosted, reactive, amd64, tiobe, noble]
     permissions:
       contents: read
