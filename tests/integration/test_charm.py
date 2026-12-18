@@ -168,10 +168,10 @@ def test_relate_and_config_validation(juju: jubilant.Juju):
     assert len(airflow_configs) == 1
     assert len(all_sensitive_data) == 1
 
-    assert (
-        f"base_url = http://airflow-api-server-mock-endpoints.{juju.model}.svc.cluster.local:8080"
-        in next(iter(airflow_configs))
-    )
+    internal_url = f"http://airflow-api-server-mock-endpoints.{juju.model}.svc.cluster.local:8080"
+    config = next(iter(airflow_configs))
+    assert f"base_url = {internal_url}" in config
+    assert f"execution_api_server_url = {internal_url}/execution/" in config
 
     sensitive = json.loads(all_sensitive_data[0])
     assert "postgresql+psycopg2://" in sensitive["database__sql_alchemy_conn"]
