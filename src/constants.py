@@ -21,6 +21,14 @@ PEER_RELATION_NAME = "coordinator-peers"
 
 POSTGRES_RELATION_NAME = "postgres"
 
+# postgresql-k8s 16 (and pgbouncer-k8s) create `charmed_<db>_owner` roles, so they
+# reject database names longer than 49 characters (PostgreSQL identifiers are max 63).
+POSTGRES_DATABASE_NAME_MAX_LENGTH = 49
+POSTGRES_DATABASE_NAME_HASH_LENGTH = 12
+POSTGRES_RESERVED_DATABASE_NAMES = frozenset({"databases", "postgres", "template0", "template1"})
+# Peer app databag key pinning the requested database name across hooks and upgrades.
+POSTGRES_DATABASE_NAME_KEY = "postgres_database_name"
+
 WORKLOAD_CONTAINER_NAME = "airflow-coordinator"
 AIRFLOW_HOME = "/opt/airflow"
 AIRFLOW_CONFIG_PATH = f"{AIRFLOW_HOME}/airflow.cfg"
