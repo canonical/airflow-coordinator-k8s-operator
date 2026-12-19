@@ -21,12 +21,12 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # full history so the secrets scan (history mode) has commits
           persist-credentials: false
 
-      - uses: canonical/reposcan@55f9f01048e884f47dc34b658d2bf7de76fb03e7 # main branch
+      - uses: canonical/reposcan@fb4236280ed743d9ad50da08f3a2c097d9be9d49 # main branch
         with:
           secrets: true
           sast: true
